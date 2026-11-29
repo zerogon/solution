@@ -14,7 +14,7 @@ const NO_STORE = { "Cache-Control": "no-store, private" };
 
 /**
  * `POST /api/mail/notify/test` — 저장된 설정으로 **가짜 예약** 한 건의 알림을 보낸다.
- * 리조트 사이트에 로그인하지 않는다. 발송 설정(Resend)과 서명·이미지가 제대로 실리는지 보는 용도.
+ * 리조트 사이트에 로그인하지 않는다. 발송 설정(Gmail SMTP)과 서명·이미지가 제대로 실리는지 보는 용도.
  */
 export async function POST() {
   await requireSession();

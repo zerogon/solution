@@ -1,23 +1,23 @@
+import nodemailer from "nodemailer";
 import type { MailAttachment } from "./auto";
 
 /**
- * 메일 발송 — Resend HTTP API (https://resend.com/docs/api-reference/emails/send-email).
+ * 메일 발송 — Gmail SMTP(`smtp.gmail.com:465`) + 앱 비밀번호, `nodemailer`.
  *
- * SDK 없이 `fetch` 한 번이다. 설정은 환경변수 둘:
- * - `RESEND_API_KEY` (필수, Sensitive). 없으면 `MailNotConfiguredError`.
- * - `MAIL_FROM` (선택). 기본값 `onboarding@resend.dev`는 도메인 인증 없이 쓸 수 있는 대신
- *   **Resend 가입 메일로만** 보낼 수 있다 — 받는 사람이 운영자 본인뿐인 이 기능에는 그걸로 충분하다.
- *   다른 주소로 받으려면 Resend에서 도메인을 인증하고 그 도메인 주소를 여기에 넣는다.
+ * 환경변수 둘(Sensitive):
+ * - `SMTP_USER` — 보내는 Gmail 주소. 받는 쪽에는 이 주소가 보낸 메일로 보인다.
+ * - `SMTP_PASS` — 그 계정의 **앱 비밀번호**(16자, 2단계 인증을 켜야 만들 수 있다). 계정 비밀번호가 아니다.
+ *
+ * 받는 주소에 제한이 없다(도메인 인증 불필요). 개인 Gmail 하루 한도 ~500통.
+ * 2026-11-29 Resend에서 바꿨다 — Resend 기본 발신 주소는 가입 메일로만 보낼 수 있었다.
  *
  * ⚠️ 본문에 구성원 이름이 있다. 여기서 로그를 찍을 때는 건수·상태코드만 — 제목도 찍지 않는다.
  */
 
 export class MailNotConfiguredError extends Error {}
 
-const DEFAULT_FROM = "Welfare Stay <onboarding@resend.dev>";
-
 export function mailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY);
+  return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
 export async function sendMail(opts: {
@@ -27,34 +27,40 @@ export async function sendMail(opts: {
   attachments?: MailAttachment[];
   timeoutMs?: number;
 }): Promise<{ id: string | null }> {
-  const key = process.env.RESEND_API_KEY;
-  if (!key) throw new MailNotConfiguredError("RESEND_API_KEY가 설정되지 않았습니다.");
+  const user = process.env.SMTP_USER;
+  // 구글이 앱 비밀번호를 4자씩 띄어 보여 준다 — 그대로 붙여 넣어도 되게 공백을 뗀다.
+  const pass = process.env.SMTP_PASS?.replace(/\s+/g, "");
+  if (!user || !pass) throw new MailNotConfiguredError("SMTP_USER / SMTP_PASS가 설정되지 않았습니다.");
 
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      from: process.env.MAIL_FROM || DEFAULT_FROM,
-      to: [opts.to],
+  const timeout = opts.timeoutMs ?? 15_000;
+  const transport = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: { user, pass },
+    connectionTimeout: timeout,
+    greetingTimeout: timeout,
+    socketTimeout: timeout,
+  });
+  try {
+    const info = await transport.sendMail({
+      from: { name: "Welfare Stay", address: user },
+      to: opts.to,
       subject: opts.subject,
       html: opts.html,
       attachments: opts.attachments?.map((a) => ({
         filename: a.filename,
-        content: a.content,
-        content_type: a.contentType,
-        ...(a.contentId ? { content_id: a.contentId } : {}),
+        content: Buffer.from(a.content, "base64"),
+        contentType: a.contentType,
+        ...(a.contentId ? { cid: a.contentId } : {}),
       })),
-    }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    // Resend의 오류 본문은 { name, message } — 수신자·제목을 되울리지 않는다.
-    throw new Error(`Resend ${res.status}: ${text.slice(0, 300)}`);
-  }
-  try {
-    return { id: (JSON.parse(text) as { id?: string }).id ?? null };
-  } catch {
-    return { id: null };
+    });
+    return { id: info.messageId ?? null };
+  } catch (e) {
+    // SMTP 오류 메시지는 응답 코드·서버 문구다(예: 535 인증 실패) — 수신자·제목을 담지 않는다.
+    const err = e as { responseCode?: number; message?: string };
+    throw new Error(`SMTP ${err.responseCode ?? ""} ${err.message ?? String(e)}`.slice(0, 300));
+  } finally {
+    transport.close();
   }
 }

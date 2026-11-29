@@ -82,7 +82,7 @@
    (DB·`crawl_logs`·로그 모두 건수만), `no-store` + `sw.js`의 `shouldBypass`로 캐시도 하지 않는다.
    메일에 안 쓰는 칸(연락처·회원번호·내부 예약번호)은 크롤러에서 버리고 응답에 싣지 않는다.
    **예외 하나 — 예약 자동 알림(`reservation-watch`, 2026-11-29 운영자 승인)은 이름이 든 메일을
-   Resend를 거쳐 운영자 메일로 보낸다.** DB에는 이름 대신 HMAC 지문만(`notified_reservations`),
+   Gmail SMTP를 거쳐 운영자 메일로 보낸다.** DB에는 이름 대신 HMAC 지문만(`notified_reservations`),
    Inngest step 출력에는 건수만 남긴다 — 예약 목록을 step 밖으로 넘기지 말 것. `docs/notes/mail-notify.md`.
 3. `RESORT_CRED_SECRET`이 32바이트(base64 decode 후)가 아니면 `crypto.ts`가 에러를 던지도록 검증.
 4. `/api/cron/*`, `/api/inngest/*` 외 모든 라우트는 `proxy.ts`에서 세션 검증.
@@ -130,7 +130,7 @@
 
 - 리조트 6곳 · 67지점 운영(롯데 4 · 소노 32 · 리솜 3 · 오크밸리 2 · 한화 16 · 켄싱턴 10).
 - 정기 수집: **매일 09:00 KST 1회**(Inngest 크론 `scheduled-refresh`) + 12:00 KST Vercel Cron 백스톱.
-- 예약 자동 알림: **매일 13:00 KST**(Inngest 크론 `reservation-watch`, 롯데 제외, 발송 Resend `RESEND_API_KEY`).
+- 예약 자동 알림: **매일 13:00 KST**(Inngest 크론 `reservation-watch`, 롯데 제외, 발송 Gmail SMTP `SMTP_USER`·`SMTP_PASS`).
 - 함수 리전 `icn1`(서울), Vercel Hobby(`maxDuration` 60초, 런타임 로그 미보관 → 증거는 `crawl_logs`).
 - `stayhome` 브랜치 push = 프로덕션 배포(Git 연동). 다른 브랜치 push는 `vercel.json`의 `ignoreCommand`가
   빌드를 건너뛴다(한 저장소에 프로젝트가 브랜치별로 있다).

@@ -133,7 +133,7 @@ export function MailNotifyCard() {
           예약을 기록만 하고 보내지 않습니다.
         </p>
         <p className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">
-          메일에는 구성원 이름이 들어가 외부 메일 서비스(Resend)를 거쳐 이 주소로 갑니다. 서버에는
+          메일에는 구성원 이름이 들어가 Gmail(SMTP)을 거쳐 이 주소로 갑니다. 서버에는
           이름 없이 예약의 지문만 남깁니다.
         </p>
 
@@ -145,7 +145,7 @@ export function MailNotifyCard() {
           <>
             {!v?.configured && (
               <p className="text-xs text-destructive">
-                발송 설정(`RESEND_API_KEY`)이 서버에 없습니다. 등록 후 재배포해야 메일이 나갑니다.
+                발송 설정(`SMTP_USER` · `SMTP_PASS`)이 서버에 없습니다. 등록 후 재배포해야 메일이 나갑니다.
               </p>
             )}
             <label className="block space-y-1">

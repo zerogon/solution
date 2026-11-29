@@ -12,9 +12,9 @@
 
 ## 운영자 결정 (2026-11-29)
 
-- **구성원 이름이 외부로 나간다** — Resend를 거쳐 운영자 메일함으로. 승인됨. DB에는 이름을 남기지 않는다.
-- 발송: **Resend** (`RESEND_API_KEY`, 선택 `MAIL_FROM`). 기본 발신 `onboarding@resend.dev`는 도메인
-  인증 없이 쓰는 대신 **Resend 가입 메일로만** 보낼 수 있다. 다른 주소로 받으려면 도메인 인증 필요.
+- **구성원 이름이 외부로 나간다** — Gmail SMTP를 거쳐 운영자 메일함으로. 승인됨. DB에는 이름을 남기지 않는다.
+- 발송: **Gmail SMTP + 앱 비밀번호** (`SMTP_USER`·`SMTP_PASS`, nodemailer). 받는 주소 제한 없음, 보낸 사람은
+  그 Gmail로 고정. 처음엔 Resend였으나 기본 발신 주소가 **가입 메일로만** 보낼 수 있어(403) 같은 날 바꿨다.
 - 주기: **매일 13:00 KST 1회**. 09:00 수집 · 12:00 백스톱 뒤라 브라우저가 겹치지 않는다
   (`crawl-resort`의 전역 동시성 1은 함수 단위라 이 함수를 막지 못한다 — 시간대로 뗀다).
 - **롯데 제외** — 이름을 넣어야만 불러올 수 있어(목록 한 페이지 5~10초) 새 예약을 알 수 없다.
@@ -25,7 +25,7 @@
 | --- | --- |
 | Inngest 함수 `reservation-watch` (크론 + `mail/reservation-watch.requested`) | `src/lib/inngest/functions/reservation-watch.ts` |
 | 지문 · 메일 조립(순수) | `src/lib/mail/auto.ts` |
-| 발송(Resend `fetch`) | `src/lib/mail/send.ts` |
+| 발송(Gmail SMTP, nodemailer) | `src/lib/mail/send.ts` |
 | 설정 행 읽기·검증 | `src/lib/mail/notify-settings.ts` |
 | 공휴일 피드(라우트와 공유) | `src/lib/holidays-server.ts` |
 | 설정 / 지금 확인 / 테스트 메일 | `src/app/api/mail/notify/{route,run/route,test/route}.ts` |
@@ -57,8 +57,9 @@
 
 ## 배포 체크리스트
 
-1. `npm run db:push` (새 표 둘, 기존 표 무변경)
-2. Resend 가입 → API 키 → Vercel `RESEND_API_KEY` (Production, Sensitive) → 재배포
+1. `(set -a; . ./.env.production; set +a; npx prisma db push)` — 새 표 둘, 기존 표 무변경. **그냥 `npm run db:push`는 로컬 `.env`의 옛 Neon(us-east-1)에 붙는다**(2026-11-29 실행 완료)
+2. Gmail 2단계 인증 → 앱 비밀번호 → Vercel `SMTP_USER`(Gmail 주소)·`SMTP_PASS`(앱 비밀번호) (Production, Sensitive) → 재배포.
+   이전 `RESEND_API_KEY`는 더 쓰지 않으니 지워도 된다.
 3. `curl -X PUT https://stayhome-one.vercel.app/api/inngest` → `reservation-watch` 등록 확인
 4. `/mail` 카드에서 주소 입력 + 켜기 + 저장 → "테스트 메일" → "지금 확인"(첫 회는 기준선, 발송 0)
 

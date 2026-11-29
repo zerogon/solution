@@ -149,11 +149,11 @@ export const reservationWatch = inngest.createFunction(
     });
     if (!gate.enabled) return { skipped: "disabled" };
     if (!gate.configured) {
-      logger.warn("RESEND_API_KEY 미설정 — 예약 자동 알림을 건너뛴다");
+      logger.warn("SMTP_USER/SMTP_PASS 미설정 — 예약 자동 알림을 건너뛴다");
       await step.run("record-unconfigured", () =>
         prisma.mailNotifySetting.update({
           where: { id: SETTING_ID },
-          data: { lastRunAt: new Date(), lastResult: { error: "RESEND_API_KEY 미설정" } },
+          data: { lastRunAt: new Date(), lastResult: { error: "SMTP_USER/SMTP_PASS 미설정" } },
         }),
       );
       return { skipped: "unconfigured" };
