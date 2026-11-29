@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { deadlineIso } from "@/lib/business-days";
 import type { HolidayOracle } from "@/lib/holidays-kr";
 import { LEAD_DAYS } from "@/components/app-shell/deadline-shared";
-import { buildBody, fmtDot, subjectOf, type MailSignature } from "./body";
+import { buildBody, subjectOf, type MailSignature } from "./body";
 import { MAIL_RESORTS, type MailResortKey } from "./resorts";
 import type { FetchableSlug, FetchedReservation } from "./reservation";
 
@@ -98,7 +98,7 @@ const extOf = (type: string) => (type === "image/jpeg" ? "jpg" : "png");
  * 운영자에게 가는 알림 한 통. 운영자가 **받은 그대로 구성원에게 전달**하므로 본문은 `/mail`이
  * 만드는 예약확정 메일에서 제목 줄만 뺀 것("안녕하세요"부터)이고, 안내 머리말도 `.eml` 첨부도 없다.
  * 첨부는 본문이 `cid:`로 가리키는 인라인 이미지(안내 이미지·로고)뿐이다.
- * 제목은 양식 제목 + 이름·입실일(받은편지함에서 구별용 — 전달할 때 지운다, 운영자 선택 2026-11-29).
+ * 제목은 양식 제목 그대로다 — 전달하면 "FW:"만 붙는다(운영자 요청 2026-11-29).
  *
  * 빈칸(선결제 기한·판정 못 한 취소 마감일 등)은 본문의 노란 □□로 남는다 — 전달 전에 채울 것.
  * `oracle`이 null이면 공휴일을 판정하지 못한 것이고, 취소 마감일은 **비워 둔다**
@@ -153,7 +153,7 @@ export function composeReservationMail(opts: {
   );
 
   return {
-    subject: `${subjectOf(cfg)} — ${data.name} ${fmtDot(r.checkin)}`,
+    subject: subjectOf(cfg),
     html: `<html><head><meta charset="utf-8"></head><body>${body}</body></html>`,
     attachments: images.map((i) => ({
       filename: `${i.role}.${extOf(i.type)}`,

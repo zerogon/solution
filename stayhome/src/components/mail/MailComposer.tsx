@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ClipboardPaste, CloudDownload, Copy, ImagePlus, Loader2, Mail, RotateCcw, X } from "lucide-react";
+import { ClipboardPaste, CloudDownload, Copy, Loader2, Mail, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn, diffDaysIso } from "@/lib/utils";
@@ -41,9 +41,9 @@ import { Input } from "@/components/ui/input";
  * 2. **붙여넣기** — 리조트 예약 화면을 복사해 붙여넣으면 `parseReservationText`가 칸을
  *    채운다. 불러오기를 지원하지 않는 리조트와, 불러오기가 실패했을 때의 길이다.
  *
- * 캡처 이미지는 **선택**이다. 넣으면 메일에 첨부만 하고 읽지 않는다.
+ * 예약 화면 캡처 첨부는 2026-11-29에 뺐다(운영자 요청) — 메일 이미지는 로고·고정 안내 이미지뿐이다.
  * 메일(.eml · 본문 복사)은 전부 이 브라우저 안에서 만들어진다. 불러온 예약 목록은 화면
- * 상태로만 들고 있고, 예약자 정보와 캡처는 어디에도 저장하지 않는다.
+ * 상태로만 들고 있고, 예약자 정보는 어디에도 저장하지 않는다.
  */
 
 const FIELD_IDS = [
@@ -119,7 +119,6 @@ export function MailComposer() {
   });
   const [fields, setFields] = useState<Fields>(EMPTY_FIELDS);
   const [marks, setMarks] = useState<Marks>({});
-  const [captures, setCaptures] = useState<EmlImage[]>([]);
   const [rawText, setRawText] = useState("");
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [to, setTo] = useState("");
@@ -127,7 +126,6 @@ export function MailComposer() {
   const [signature, setSignature] = useState<MailSignature>(loadSignature);
   const [fixedImages, setFixedImages] = useState(loadFixedImages);
   const [logo, setLogo] = useState<string | null>(() => store.get("logo"));
-  const [dragOver, setDragOver] = useState(false);
   /** 불러온 예약 목록. 리조트를 바꾸면 비운다 — 다른 리조트의 목록이 남아 있으면 안 된다. */
   const [fetched, setFetched] = useState<{
     resort: MailResortKey;
@@ -143,7 +141,6 @@ export function MailComposer() {
   // 처음 열 때 이름이 비어 있으면 서명 칸을 펼쳐 둔다. 값으로 묶으면 이름을 치는 순간 접힌다.
   const [signatureOpen] = useState(() => !signature.name);
 
-  const fileRef = useRef<HTMLInputElement>(null);
   const fixedFileRef = useRef<HTMLInputElement>(null);
   const logoFileRef = useRef<HTMLInputElement>(null);
   const rawRef = useRef<HTMLTextAreaElement>(null);
@@ -182,7 +179,7 @@ export function MailComposer() {
   const subject = subjectOf(cfg);
 
   const bodyFor = useCallback(
-    (img: { captures: string[]; fixed: string | null; logo: string | null }) =>
+    (img: { fixed: string | null; logo: string | null }) =>
       buildBody(
         {
           resort: cfg,
@@ -197,14 +194,14 @@ export function MailComposer() {
           cancelIso,
           signature,
         },
-        img,
+        { captures: [], ...img },
       ),
     [cfg, fields, priceText, cancelIso, signature],
   );
 
   const previewHtml = useMemo(
-    () => bodyFor({ captures: captures.map((c) => c.dataUrl), fixed, logo }),
-    [bodyFor, captures, fixed, logo],
+    () => bodyFor({ fixed, logo }),
+    [bodyFor, fixed, logo],
   );
 
   const pickResort = useCallback((key: MailResortKey) => {
@@ -327,32 +324,9 @@ export function MailComposer() {
     [resort, fields, pickResort],
   );
 
-  const addImages = useCallback(async (files: File[]) => {
-    const images = files.filter((f) => f.type.startsWith("image/"));
-    if (!images.length) return;
-    const urls = await Promise.all(images.map(readAsDataUrl));
-    setCaptures((prev) => [
-      ...prev,
-      ...urls.map((dataUrl, i) => ({
-        dataUrl,
-        name: `capture${prev.length + i + 1}.${extOf(dataUrl)}`,
-      })),
-    ]);
-  }, []);
-
-  // 화면 어디서든 Ctrl+V: 이미지는 캡처로, 글자는 예약정보로. 입력 칸 안에서의 붙여넣기는 건드리지 않는다.
+  // 화면 어디서든 Ctrl+V: 글자는 예약정보로. 입력 칸 안에서의 붙여넣기는 건드리지 않는다.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      const items = [...(e.clipboardData?.items ?? [])];
-      const files = items
-        .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
-        .map((it) => it.getAsFile())
-        .filter((f): f is File => f !== null);
-      if (files.length) {
-        e.preventDefault();
-        void addImages(files);
-        return;
-      }
       const el = e.target instanceof Element ? e.target.closest("input, textarea, select") : null;
       if (el && el !== rawRef.current) return;
       const text = e.clipboardData?.getData("text/plain") ?? "";
@@ -363,7 +337,7 @@ export function MailComposer() {
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
-  }, [addImages, applyText]);
+  }, [applyText]);
 
   const setField = (id: FieldId, value: string) => {
     setFields((prev) => ({ ...prev, [id]: value }));
@@ -414,7 +388,6 @@ export function MailComposer() {
   const downloadEml = () => {
     if (!confirmMissing()) return;
     const images: EmlImage[] = [
-      ...captures,
       ...(fixed ? [{ dataUrl: fixed, name: `guide.${extOf(fixed)}` }] : []),
       ...(logo ? [{ dataUrl: logo, name: `logo.${extOf(logo)}` }] : []),
     ];
@@ -422,14 +395,11 @@ export function MailComposer() {
       subject,
       to,
       images,
-      buildHtml: (cids) => {
-        const rest = cids.slice(captures.length);
-        return bodyFor({
-          captures: cids.slice(0, captures.length),
-          fixed: fixed ? rest[0] : null,
-          logo: logo ? rest[fixed ? 1 : 0] : null,
-        });
-      },
+      buildHtml: (cids) =>
+        bodyFor({
+          fixed: fixed ? cids[0] : null,
+          logo: logo ? cids[fixed ? 1 : 0] : null,
+        }),
     });
     const url = URL.createObjectURL(new Blob([eml], { type: "message/rfc822" }));
     const a = document.createElement("a");
@@ -468,7 +438,6 @@ export function MailComposer() {
   const reset = () => {
     setFields(EMPTY_FIELDS);
     setMarks({});
-    setCaptures([]);
     setRawText("");
     setStatus(null);
     setTo("");
@@ -622,63 +591,14 @@ export function MailComposer() {
             )}
 
             <p className="pt-1 text-xs font-medium text-muted-foreground">
-              {canFetch ? "또는 예약 화면 붙여넣기 · " : "예약 화면 붙여넣기 · "}캡처 첨부(선택)
+              {canFetch ? "또는 예약 화면 붙여넣기" : "예약 화면 붙여넣기"}
             </p>
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => fileRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") fileRef.current?.click();
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                void addImages([...e.dataTransfer.files]);
-              }}
-              className={cn(
-                "cursor-pointer rounded-lg border-2 border-dashed border-border px-4 py-4 text-center text-sm text-muted-foreground transition-colors",
-                dragOver && "border-primary bg-primary/5",
-              )}
-            >
+            <div className="rounded-lg border-2 border-dashed border-border px-4 py-4 text-center text-sm text-muted-foreground">
               <p>
                 <ClipboardPaste className="mr-1 inline size-4 align-text-bottom" />
-                예약 화면의 <b className="text-foreground">글자를 드래그해 복사</b>한 뒤 여기서 Ctrl+V
-              </p>
-              <p className="mt-1 text-xs">
-                <ImagePlus className="mr-1 inline size-3.5 align-text-bottom" />
-                캡처 이미지(선택)도 Ctrl+V · 끌어다 놓기 · 클릭해서 선택 (메일 첨부용, 넣은 순서대로)
+                예약 화면의 <b className="text-foreground">글자를 드래그해 복사</b>한 뒤 이 화면에서 Ctrl+V
               </p>
             </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              multiple
-              hidden
-              onChange={(e) => {
-                void addImages([...(e.target.files ?? [])]);
-                e.target.value = "";
-              }}
-            />
-
-            {captures.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {captures.map((c, i) => (
-                  <Thumb
-                    key={`${c.name}-${i}`}
-                    src={c.dataUrl}
-                    order={i + 1}
-                    onRemove={() => setCaptures((prev) => prev.filter((_, j) => j !== i))}
-                  />
-                ))}
-              </div>
-            )}
 
             {status && (
               <p
@@ -862,11 +782,7 @@ export function MailComposer() {
               <p className="text-sm font-medium">{cfg.label} 고정 안내 이미지</p>
               <p className="text-xs text-muted-foreground">
                 이 리조트 메일에 항상 들어갑니다 (예: 펫 등록 안내, 스파 할인 안내).{" "}
-                {fixed
-                  ? cfg.guideFirst
-                    ? "캡처 앞에 들어갑니다."
-                    : "캡처 바로 다음에 들어갑니다."
-                  : "지금은 없습니다."}
+                {fixed ? "예약 정보 표 아래에 들어갑니다." : "지금은 없습니다."}
               </p>
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => fixedFileRef.current?.click()}>
@@ -928,7 +844,7 @@ export function MailComposer() {
         <p className="px-1 text-xs leading-relaxed text-muted-foreground">
           <b>.eml</b> 파일을 열면 Outlook에서 새 메일(보내기 전 상태)로 열립니다.
           받는 사람만 확인하고 보내면 됩니다. <b>본문 복사</b>는 Outlook 새 메일 본문에 Ctrl+V —
-          이미지가 안 붙으면 캡처만 따로 붙여넣어 주세요.
+          이미지가 안 붙으면 .eml 만들기를 사용해 주세요.
         </p>
       </div>
     </div>
@@ -952,35 +868,12 @@ function Field({
   );
 }
 
-function Thumb({
-  src,
-  order,
-  onRemove,
-}: {
-  src: string;
-  order?: number;
-  onRemove?: () => void;
-}) {
+function Thumb({ src }: { src: string }) {
   return (
     <div className="relative inline-block overflow-hidden rounded-md border bg-muted">
       {/* data URL이라 next/image가 할 일이 없다. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt="" className="block h-20" />
-      {order !== undefined && (
-        <span className="absolute top-0.5 left-0.5 rounded bg-black/60 px-1 font-mono text-[11px] text-white">
-          {order}
-        </span>
-      )}
-      {onRemove && (
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label="캡처 삭제"
-          className="absolute top-0.5 right-0.5 rounded bg-black/60 p-0.5 text-white"
-        >
-          <X className="size-3" />
-        </button>
-      )}
     </div>
   );
 }
