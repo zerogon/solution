@@ -73,7 +73,11 @@ export function nightsOf(checkin: string, checkout: string): number | null {
   return Math.round((parseDate(checkout).getTime() - parseDate(checkin).getTime()) / 86_400_000);
 }
 
-export function buildBody(d: MailData, img: MailImages): string {
+/**
+ * @param opts.omitTitle 첫 줄(메일 제목을 본문에 한 번 더 적은 줄)을 뺀다 — 자동 알림은 받은 메일을
+ *   그대로 전달하므로 본문이 "안녕하세요"부터 시작해야 한다. `/mail` 화면 경로는 쓰지 않는다.
+ */
+export function buildBody(d: MailData, img: MailImages, opts: { omitTitle?: boolean } = {}): string {
   const F = "font-family:'맑은 고딕','Malgun Gothic',sans-serif;font-size:10pt;";
   const P = `margin:0;${F}`;
   const th = `border:1px solid #000;background:#F7CAAC;padding:2px 7px;text-align:center;font-weight:bold;${F}`;
@@ -93,8 +97,8 @@ export function buildBody(d: MailData, img: MailImages): string {
   const nightsTxt = nights && nights > 0 ? `${nights}박${nights + 1}일` : BLANK;
   const blue = (inner: string) => `<b><span style="color:blue">${inner}</span></b>`;
 
-  let h = `<div style="${F}">
-<p style="${P}">${esc(subjectOf(r))}</p>
+  let h = `<div style="${F}">${opts.omitTitle ? "" : `
+<p style="${P}">${esc(subjectOf(r))}</p>`}
 <p style="${P}">안녕하세요</p>
 <p style="${P}">${esc(s.team)} ${val(s.name)}입니다.</p>
 <p style="${P}">&nbsp;</p>

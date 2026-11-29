@@ -2,8 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { deadlineIso } from "@/lib/business-days";
 import type { HolidayOracle } from "@/lib/holidays-kr";
 import { LEAD_DAYS } from "@/components/app-shell/deadline-shared";
-import { buildBody, esc, fmtDot, subjectOf, type MailSignature } from "./body";
-import { buildEml } from "./eml";
+import { buildBody, fmtDot, subjectOf, type MailSignature } from "./body";
 import { MAIL_RESORTS, type MailResortKey } from "./resorts";
 import type { FetchableSlug, FetchedReservation } from "./reservation";
 
@@ -86,8 +85,6 @@ export interface ComposedMail {
   subject: string;
   html: string;
   attachments: MailAttachment[];
-  /** 메일에 빈칸으로 남은 항목 — 알림 머리말에 적는다. */
-  missing: string[];
 }
 
 function splitDataUrl(u: string): { type: string; b64: string } | null {
@@ -98,10 +95,12 @@ function splitDataUrl(u: string): { type: string; b64: string } | null {
 const extOf = (type: string) => (type === "image/jpeg" ? "jpg" : "png");
 
 /**
- * 운영자에게 가는 알림 한 통. 내용은 두 겹이다:
- * - 본문 = 머리말 한 단락 + `/mail`이 만드는 것과 같은 예약확정 메일 본문(그대로 전달할 수 있다)
- * - 첨부 = 같은 메일의 `.eml`(Outlook에서 열면 "보내기 전 새 메일" — 받는 사람만 넣고 보낸다)
+ * 운영자에게 가는 알림 한 통. 운영자가 **받은 그대로 구성원에게 전달**하므로 본문은 `/mail`이
+ * 만드는 예약확정 메일에서 제목 줄만 뺀 것("안녕하세요"부터)이고, 안내 머리말도 `.eml` 첨부도 없다.
+ * 첨부는 본문이 `cid:`로 가리키는 인라인 이미지(안내 이미지·로고)뿐이다.
+ * 제목은 양식 제목 + 이름·입실일(받은편지함에서 구별용 — 전달할 때 지운다, 운영자 선택 2026-11-29).
  *
+ * 빈칸(선결제 기한·판정 못 한 취소 마감일 등)은 본문의 노란 □□로 남는다 — 전달 전에 채울 것.
  * `oracle`이 null이면 공휴일을 판정하지 못한 것이고, 취소 마감일은 **비워 둔다**
  * ("모른다"를 "휴일 아님"으로 읽지 않는다 — `business-days.ts`).
  */
@@ -133,68 +132,34 @@ export function composeReservationMail(opts: {
     signature: assets.signature,
   };
 
-  const missing = [
-    !data.resNo && "예약번호",
-    !data.price && "객실요금",
-    cfg.prepay && "선결제 기한",
-    !data.region && "객실지역",
-    !data.roomType && "객실타입",
-    !cancelIso && "취소 마감일",
-    !assets.signature.name && "서명 이름",
-  ].filter((x): x is string => Boolean(x));
-
   // 인라인 이미지: 안내 이미지 → 로고 순서. `buildBody`는 src 문자열만 받으므로 cid를 넘긴다.
   const images = [
     { role: "fixed" as const, url: assets.fixedImages[key] ?? null },
     { role: "logo" as const, url: assets.logo },
   ].flatMap(({ role, url }) => {
     const split = url ? splitDataUrl(url) : null;
-    return split ? [{ role, url: url!, ...split, cid: `${role}@stayhome` }] : [];
+    return split ? [{ role, ...split, cid: `${role}@stayhome` }] : [];
   });
   const cidOf = (role: "fixed" | "logo") => {
     const img = images.find((i) => i.role === role);
     return img ? `cid:${img.cid}` : null;
   };
 
-  const body = buildBody(data, { captures: [], fixed: cidOf("fixed"), logo: cidOf("logo") });
+  // 받은 메일을 그대로 전달하므로 본문은 "안녕하세요"부터 — 제목 줄도 안내 상자도 없다.
+  const body = buildBody(
+    data,
+    { captures: [], fixed: cidOf("fixed"), logo: cidOf("logo") },
+    { omitTitle: true },
+  );
 
-  const eml = buildEml({
-    subject: subjectOf(cfg),
-    to: "",
-    images: images.map((i) => ({ dataUrl: i.url, name: `${i.role}.${extOf(i.type)}` })),
-    buildHtml: (cids) => {
-      const at = (role: "fixed" | "logo") => {
-        const idx = images.findIndex((i) => i.role === role);
-        return idx >= 0 ? cids[idx] : null;
-      };
-      return buildBody(data, { captures: [], fixed: at("fixed"), logo: at("logo") });
-    },
-  });
-
-  const F = "font-family:'맑은 고딕','Malgun Gothic',sans-serif;font-size:10pt;";
-  const lead = `<div style="${F}border:1px solid #9ec5d6;background:#eef7fb;padding:8px 12px;margin-bottom:16px">
-<p style="margin:0;${F}"><b>새 예약이 확인돼 예약확정 메일을 만들었습니다.</b> (${esc(cfg.label)} · ${esc(fmtDot(r.checkin))} 입실)</p>
-<p style="margin:4px 0 0;${F}">첨부한 <b>.eml</b>을 Outlook에서 열면 받는 사람만 넣고 바로 보낼 수 있습니다. 이 메일을 전달해도 됩니다 — 그때는 이 안내 상자를 지워 주세요.</p>
-${missing.length ? `<p style="margin:4px 0 0;${F}color:#9a3412">빈칸(노란 □□)으로 남은 항목: ${esc(missing.join(", "))}</p>` : ""}
-</div>`;
-
-  const safeName = (data.name || "예약").replace(/[\\/:*?"<>|\s]+/g, "_");
   return {
-    subject: `[자동] ${subjectOf(cfg)} — ${data.name} ${fmtDot(r.checkin)}`,
-    html: `<html><head><meta charset="utf-8"></head><body>${lead}${body}</body></html>`,
-    attachments: [
-      ...images.map((i) => ({
-        filename: `${i.role}.${extOf(i.type)}`,
-        content: i.b64,
-        contentType: i.type,
-        contentId: i.cid,
-      })),
-      {
-        filename: `예약확정_${safeName}_${r.checkin}.eml`,
-        content: Buffer.from(eml, "utf8").toString("base64"),
-        contentType: "message/rfc822",
-      },
-    ],
-    missing,
+    subject: `${subjectOf(cfg)} — ${data.name} ${fmtDot(r.checkin)}`,
+    html: `<html><head><meta charset="utf-8"></head><body>${body}</body></html>`,
+    attachments: images.map((i) => ({
+      filename: `${i.role}.${extOf(i.type)}`,
+      content: i.b64,
+      contentType: i.type,
+      contentId: i.cid,
+    })),
   };
 }
