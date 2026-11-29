@@ -25,6 +25,19 @@ const MailComposer = dynamic(
   },
 );
 
+/** 서명·이미지를 `localStorage`에서 읽어 서버로 올리므로 같은 이유로 브라우저에서만 그린다. */
+const MailNotifyCard = dynamic(
+  () => import("./MailNotifyCard").then((m) => m.MailNotifyCard),
+  { ssr: false, loading: () => <Skeleton className="h-48 rounded-xl" /> },
+);
+
 export function MailView() {
-  return <MailComposer />;
+  return (
+    <div className="space-y-5">
+      <MailComposer />
+      <div className="max-w-xl">
+        <MailNotifyCard />
+      </div>
+    </div>
+  );
 }
