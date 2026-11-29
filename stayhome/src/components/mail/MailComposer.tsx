@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ClipboardPaste, CloudDownload, Copy, Loader2, Mail, RotateCcw } from "lucide-react";
+import { CloudDownload, Copy, Loader2, Mail, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn, diffDaysIso } from "@/lib/utils";
@@ -11,7 +11,6 @@ import { holidayOracle } from "@/lib/holidays-kr";
 import { HOLIDAYS_QUERY_KEY, fetchHolidays } from "@/lib/holidays-client";
 import { buildBody, fmtDot, fmtMd, subjectOf, type MailSignature } from "@/lib/mail/body";
 import { buildEml, type EmlImage } from "@/lib/mail/eml";
-import { parseReservationText } from "@/lib/mail/parse";
 import {
   MAIL_RESORTS,
   MAIL_RESORT_KEYS,
@@ -34,14 +33,13 @@ import { Input } from "@/components/ui/input";
 /**
  * 예약확정 메일 생성기.
  *
- * 값을 채우는 길은 둘이다.
- * 1. **예약 불러오기** — 리조트를 고르면 서버가 그 리조트 예약내역을 실제로 읽어 오고
- *    (`/api/mail/reservations`), 목록에서 사람을 고르면 칸이 채워진다. 지원하는 리조트는
- *    `FETCHABLE_RESORTS`(지금 한화·호반)뿐이다.
- * 2. **붙여넣기** — 리조트 예약 화면을 복사해 붙여넣으면 `parseReservationText`가 칸을
- *    채운다. 불러오기를 지원하지 않는 리조트와, 불러오기가 실패했을 때의 길이다.
+ * 값을 채우는 길은 **예약 불러오기** 하나다 — 리조트를 고르면 서버가 그 리조트 계정으로 예약내역을
+ * 실제로 읽어 오고(`/api/mail/reservations`), 목록에서 사람을 고르면 칸이 채워진다. 채운 칸은 손으로
+ * 고칠 수 있다.
  *
- * 예약 화면 캡처 첨부는 2026-11-29에 뺐다(운영자 요청) — 메일 이미지는 로고·고정 안내 이미지뿐이다.
+ * 2026-11-29 운영자 요청으로 예약 화면 **붙여넣기**(`parseReservationText`로 칸 채우기)와 **캡처 첨부**를
+ * 뺐다. `lib/mail/parse.ts`는 남아 있다 — 소노·롯데·켄싱턴 예약 읽기 모듈이 사이트 글자를 읽는 데 쓴다.
+ * 메일 이미지는 로고·고정 안내 이미지뿐이다.
  * 메일(.eml · 본문 복사)은 전부 이 브라우저 안에서 만들어진다. 불러온 예약 목록은 화면
  * 상태로만 들고 있고, 예약자 정보는 어디에도 저장하지 않는다.
  */
@@ -119,7 +117,6 @@ export function MailComposer() {
   });
   const [fields, setFields] = useState<Fields>(EMPTY_FIELDS);
   const [marks, setMarks] = useState<Marks>({});
-  const [rawText, setRawText] = useState("");
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [to, setTo] = useState("");
   const [cancelManual, setCancelManual] = useState("");
@@ -143,7 +140,6 @@ export function MailComposer() {
 
   const fixedFileRef = useRef<HTMLInputElement>(null);
   const logoFileRef = useRef<HTMLInputElement>(null);
-  const rawRef = useRef<HTMLTextAreaElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
 
   const cfg = MAIL_RESORTS[resort];
@@ -279,66 +275,6 @@ export function MailComposer() {
     [cfg.prepay],
   );
 
-  /** 붙여넣은 글자에서 찾은 값만 덮어쓴다. 못 찾은 칸은 비어 있을 때만 표시한다. */
-  const applyText = useCallback(
-    (text: string) => {
-      const p = parseReservationText(text, resort);
-      const target = p.resort ?? resort;
-      if (p.resort) pickResort(p.resort);
-
-      const found: Partial<Fields> = {
-        name: p.name ?? undefined,
-        resNo: p.resNo ?? undefined,
-        checkin: p.checkin ?? undefined,
-        checkout: p.checkout ?? undefined,
-        price: p.price ? p.price.toLocaleString("ko-KR") : undefined,
-        prepay: MAIL_RESORTS[target].prepay ? (p.prepay ?? undefined) : undefined,
-        region: p.region ?? undefined,
-        roomType: p.roomType ?? undefined,
-      };
-      const wanted = FIELD_IDS.filter((id) => id !== "prepay" || MAIL_RESORTS[target].prepay);
-      const hits = wanted.filter((id) => found[id]);
-
-      setFields((prev) => {
-        const next = { ...prev };
-        for (const id of hits) next[id] = found[id] as string;
-        return next;
-      });
-      setMarks((prev) => {
-        const next: Marks = { ...prev };
-        for (const id of wanted) {
-          if (found[id]) next[id] = "auto";
-          else if (!fields[id]) next[id] = "miss";
-        }
-        return next;
-      });
-      setStatus(
-        hits.length
-          ? {
-              text: `${hits.length}개 항목을 채웠습니다. 주황색 칸은 직접 확인해 주세요.`,
-              tone: hits.length === wanted.length ? "ok" : "warn",
-            }
-          : { text: "붙여넣은 글자에서 예약정보를 찾지 못했습니다. 직접 입력해 주세요.", tone: "warn" },
-      );
-    },
-    [resort, fields, pickResort],
-  );
-
-  // 화면 어디서든 Ctrl+V: 글자는 예약정보로. 입력 칸 안에서의 붙여넣기는 건드리지 않는다.
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      const el = e.target instanceof Element ? e.target.closest("input, textarea, select") : null;
-      if (el && el !== rawRef.current) return;
-      const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (!text.trim()) return;
-      e.preventDefault();
-      setRawText(text);
-      applyText(text);
-    };
-    document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
-  }, [applyText]);
-
   const setField = (id: FieldId, value: string) => {
     setFields((prev) => ({ ...prev, [id]: value }));
     setMarks((prev) => ({ ...prev, [id]: undefined }));
@@ -438,7 +374,6 @@ export function MailComposer() {
   const reset = () => {
     setFields(EMPTY_FIELDS);
     setMarks({});
-    setRawText("");
     setStatus(null);
     setTo("");
     setCancelManual("");
@@ -517,7 +452,7 @@ export function MailComposer() {
                   <p className="text-xs text-amber-700">
                     불러오지 못했습니다: {fetchError}
                     <br />
-                    다시 시도하거나 아래 붙여넣기로 채워 주세요.
+                    다시 시도하거나 아래 칸에 직접 입력해 주세요.
                   </p>
                 )}
                 {fetchedList && visibleList && (
@@ -586,19 +521,9 @@ export function MailComposer() {
               </div>
             ) : (
               <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
-                {cfg.label}는 아직 불러오기를 지원하지 않습니다. 아래에 예약 화면을 붙여넣어 주세요.
+                {cfg.label}는 아직 불러오기를 지원하지 않습니다. 아래 칸에 직접 입력해 주세요.
               </p>
             )}
-
-            <p className="pt-1 text-xs font-medium text-muted-foreground">
-              {canFetch ? "또는 예약 화면 붙여넣기" : "예약 화면 붙여넣기"}
-            </p>
-            <div className="rounded-lg border-2 border-dashed border-border px-4 py-4 text-center text-sm text-muted-foreground">
-              <p>
-                <ClipboardPaste className="mr-1 inline size-4 align-text-bottom" />
-                예약 화면의 <b className="text-foreground">글자를 드래그해 복사</b>한 뒤 이 화면에서 Ctrl+V
-              </p>
-            </div>
 
             {status && (
               <p
@@ -611,26 +536,6 @@ export function MailComposer() {
               </p>
             )}
 
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer">붙여넣은 글자 보기 · 고쳐서 다시 읽기</summary>
-              <textarea
-                ref={rawRef}
-                value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
-                rows={8}
-                placeholder="예약 화면에서 복사한 글자"
-                className="mt-2 w-full rounded-lg border border-input bg-transparent p-2 font-mono text-xs text-foreground outline-none focus-visible:border-ring"
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                className="mt-1"
-                disabled={!rawText.trim()}
-                onClick={() => applyText(rawText)}
-              >
-                다시 읽기
-              </Button>
-            </details>
           </CardContent>
         </Card>
 

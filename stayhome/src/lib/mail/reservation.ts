@@ -3,8 +3,8 @@ import type { MailResortKey } from "./resorts";
 /**
  * 리조트 예약내역에서 직접 가져온 예약 한 건 — `/mail`의 "예약 불러오기".
  *
- * 붙여넣기 파서(`parse.ts`의 `ParsedReservation`)와 같은 칸을 같은 형식으로 갖는다. 그래야
- * 화면이 두 출처를 같은 방식으로 칸에 채운다. 다른 점은 출처가 **사이트의 데이터**라는 것뿐이다.
+ * 글자 파서(`parse.ts`의 `ParsedReservation`)와 같은 칸을 같은 형식으로 갖는다 — 소노·롯데·켄싱턴
+ * 읽기 모듈이 사이트 글자를 그 파서로 읽기 때문이다. (화면의 붙여넣기 경로는 2026-11-29에 뺐다.)
  *
  * ⚠️ 이 값에는 구성원 이름이 들어 있다. 서버는 저장하지도 로그에 남기지도 않고,
  * 클라이언트는 화면 상태로만 들고 있다(`/api/mail/*`는 서비스워커 캐시도 우회한다).
@@ -38,7 +38,7 @@ export interface FetchReservationsResponse {
 }
 
 /**
- * 불러오기를 지원하는 메일 리조트 → 크롤러 슬러그. 나머지는 붙여넣기로 채운다.
+ * 불러오기를 지원하는 메일 리조트 → 크롤러 슬러그. 지금은 메일 리조트 전부다(없으면 칸을 직접 입력).
  * 값은 문자열 리터럴이다 — 이 파일은 클라이언트 번들에 실리므로 Prisma enum을 import하지 않는다.
  */
 export type FetchableSlug = "HANWHA" | "RESOM" | "SONO" | "LOTTE" | "OAKVALLEY" | "KENSINGTON";
