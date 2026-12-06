@@ -22,13 +22,10 @@ async function view() {
   const sig = s ? coerceSignature(s.signature) : null;
   return {
     toEmail: s?.toEmail ?? "",
-    enabled: s?.enabled ?? false,
     signatureName: sig?.name ?? "",
     hasLogo: Boolean(s?.logo),
     fixedKeys: s ? Object.keys(coerceFixedImages(s.fixedImages)) : [],
     savedAt: s?.updatedAt?.toISOString() ?? null,
-    lastRunAt: s?.lastRunAt?.toISOString() ?? null,
-    lastResult: s?.lastResult ?? null,
     configured: mailConfigured(),
   };
 }
@@ -40,11 +37,11 @@ export async function GET() {
 }
 
 /**
- * `PUT /api/mail/notify` — `{ toEmail, enabled, signature?, logo?, fixedImages? }`.
+ * `PUT /api/mail/notify` — `{ toEmail, signature?, logo?, fixedImages? }`.
  * `signature`가 오면 서명·로고·안내 이미지를 **통째로** 브라우저 값으로 바꾼다.
  *
- * 알림을 꺼진 상태에서 켜면(또는 받는 주소를 바꾸면) 기준선을 다시 잡는다 — 그 사이에 생긴
- * 예약을 한꺼번에 몰아 보내지 않는다. "켠 뒤로 생기는 예약"만 알린다.
+ * 발송은 사람이 [메일 보내기]를 누를 때뿐이라(`/api/mail/notify/send`) 켜기/끄기가 없다.
+ * 주소를 바꿔도 보낸 기록(`notified_reservations`)은 그대로 둔다 — NEW는 "보낸 적 없음"이라는 뜻이다.
  */
 export async function PUT(req: Request) {
   await requireSession();
@@ -52,21 +49,12 @@ export async function PUT(req: Request) {
   if (!body) return NextResponse.json({ error: "bad_request" }, { status: 400, headers: NO_STORE });
 
   const toEmail = typeof body.toEmail === "string" ? body.toEmail.trim() : "";
-  const enabled = body.enabled === true;
   if (toEmail && !EMAIL_RE.test(toEmail)) {
     return NextResponse.json(
       { error: "bad_email", message: "메일 주소 형식이 아닙니다." },
       { status: 400, headers: NO_STORE },
     );
   }
-  if (enabled && !toEmail) {
-    return NextResponse.json(
-      { error: "no_email", message: "받을 메일 주소를 넣어 주세요." },
-      { status: 400, headers: NO_STORE },
-    );
-  }
-
-  const prev = await loadNotifySetting();
   const assets =
     body.signature !== undefined
       ? {
@@ -75,27 +63,16 @@ export async function PUT(req: Request) {
           fixedImages: coerceFixedImages(body.fixedImages),
         }
       : null;
-  const rebaseline = enabled && (!prev?.enabled || prev.toEmail !== toEmail);
-
-  await prisma.$transaction(async (tx) => {
-    await tx.mailNotifySetting.upsert({
-      where: { id: SETTING_ID },
-      create: {
-        id: SETTING_ID,
-        toEmail,
-        enabled,
-        signature: assets?.signature ?? { ...coerceSignature({}) },
-        logo: assets?.logo ?? null,
-        fixedImages: assets?.fixedImages ?? {},
-      },
-      update: {
-        toEmail,
-        enabled,
-        ...(assets ?? {}),
-        ...(rebaseline ? { baselinedSlugs: [] } : {}),
-      },
-    });
-    if (rebaseline) await tx.notifiedReservation.deleteMany({});
+  await prisma.mailNotifySetting.upsert({
+    where: { id: SETTING_ID },
+    create: {
+      id: SETTING_ID,
+      toEmail,
+      signature: assets?.signature ?? { ...coerceSignature({}) },
+      logo: assets?.logo ?? null,
+      fixedImages: assets?.fixedImages ?? {},
+    },
+    update: { toEmail, ...(assets ?? {}) },
   });
 
   return NextResponse.json(await view(), { headers: NO_STORE });

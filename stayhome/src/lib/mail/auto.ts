@@ -7,28 +7,30 @@ import { MAIL_RESORTS, type MailResortKey } from "./resorts";
 import type { FetchableSlug, FetchedReservation } from "./reservation";
 
 /**
- * 예약 자동 알림의 순수한 부분 — 지문과 메일 조립. 크롤·DB·발송은 `reservation-watch`가 한다.
+ * 예약 알림의 순수한 부분 — 지문과 메일 조립. 지문 대조는 `notice.ts`(예약 불러오기 때),
+ * 발송은 `/api/mail/notify/send`(운영자가 [메일 보내기]를 누를 때)가 한다.
  *
  * 사람이 누르는 `/mail`(`MailComposer`)이 화면에서 하는 변환을 서버에서 똑같이 한다:
  * 불러온 예약 한 건 → `MailData` → `buildBody`. 본문 문자열이 같은 함수에서 나오므로
- * 자동 메일과 손으로 만든 메일이 갈라지지 않는다.
+ * 버튼으로 보내는 알림 메일과 화면에서 만든 메일이 갈라지지 않는다.
  *
  * `server-only`를 걸지 않은 이유: 오프라인 점검 스크립트(`debug-mail.ts`)가 이 파일을 직접
  * 부른다. 클라이언트에서 import할 일은 없다(`node:crypto`라 번들이 거부한다).
  */
 
 /**
- * 자동으로 확인하는 리조트. **롯데가 없다** — 롯데는 이름을 넣어야만 예약을 불러올 수 있어
- * (목록 한 페이지 5~10초, 50초 예산) "전에 없던 예약"을 알아낼 방법이 없다(운영자 확인, 2026-11-29).
+ * 기준선을 잡는 리조트 — 예약내역을 **통째로** 불러오는 곳. 처음 불러올 때 그때 있던 예약을
+ * 전부 "이미 본 것"으로 적어 NEW를 달지 않는다(안 그러면 앞으로의 예약 전부가 NEW로 뜬다).
+ * **롯데가 없다** — 이름 검색으로만 불러오므로 "그때 있던 예약 전부"라는 것이 없다.
+ * 롯데는 "보낸 적 없음 = NEW"다.
  */
-export const WATCHED_SLUGS = ["HANWHA", "RESOM", "SONO", "OAKVALLEY", "KENSINGTON"] as const;
-export type WatchedSlug = (typeof WATCHED_SLUGS)[number] & FetchableSlug;
+export const BASELINE_SLUGS: readonly FetchableSlug[] = ["HANWHA", "RESOM", "SONO", "OAKVALLEY", "KENSINGTON"];
 
 /**
  * 크롤러 슬러그 → 메일 양식. 소노만 갈린다 — 같은 계정·같은 목록인데 펫 객실은 양식이 다르다.
  * 예약 한 건에서 알 수 있는 단서는 객실타입뿐이라 거기 "펫"이 있으면 펫 양식으로 본다.
  */
-export function mailKeyFor(slug: WatchedSlug, r: Pick<FetchedReservation, "roomType">): MailResortKey {
+export function mailKeyFor(slug: FetchableSlug, r: Pick<FetchedReservation, "roomType">): MailResortKey {
   switch (slug) {
     case "HANWHA":
       return "hanwha";
@@ -38,6 +40,8 @@ export function mailKeyFor(slug: WatchedSlug, r: Pick<FetchedReservation, "roomT
       return "oak";
     case "KENSINGTON":
       return "kensington";
+    case "LOTTE":
+      return "lotte";
     case "SONO":
       return /펫|pet/i.test(r.roomType ?? "") ? "daemyungPet" : "daemyung";
   }
@@ -60,7 +64,7 @@ function fingerprintKey(): Buffer {
  * 사이트의 내부 번호가 아니라 화면에 보이는 칸들로 만든다(`FetchedReservation.key`는 목록 안에서만
  * 유효하다). 칸 하나가 바뀌면 새 예약으로 잡힌다 — 사용자 배정·교체·날짜 변경 모두 다시 알려야 하는 일이다.
  */
-export function fingerprintOf(slug: WatchedSlug, r: FetchedReservation): string {
+export function fingerprintOf(slug: FetchableSlug, r: FetchedReservation): string {
   const parts = [slug, r.resNo, r.checkin, r.checkout, r.region, r.roomType, r.name]
     .map((v) => (v ?? "").replace(/\s+/g, " ").trim());
   return createHmac("sha256", fingerprintKey()).update(parts.join("\u001f")).digest("hex");
@@ -105,7 +109,7 @@ const extOf = (type: string) => (type === "image/jpeg" ? "jpg" : "png");
  * ("모른다"를 "휴일 아님"으로 읽지 않는다 — `business-days.ts`).
  */
 export function composeReservationMail(opts: {
-  slug: WatchedSlug;
+  slug: FetchableSlug;
   reservation: FetchedReservation;
   assets: AutoMailAssets;
   oracle: HolidayOracle | null;

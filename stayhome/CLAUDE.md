@@ -81,9 +81,9 @@
    **예약 불러오기의 응답(`/api/mail/reservations`)에는 구성원 이름이 들어 있다.** 저장하지 않고
    (DB·`crawl_logs`·로그 모두 건수만), `no-store` + `sw.js`의 `shouldBypass`로 캐시도 하지 않는다.
    메일에 안 쓰는 칸(연락처·회원번호·내부 예약번호)은 크롤러에서 버리고 응답에 싣지 않는다.
-   **예외 하나 — 예약 자동 알림(`reservation-watch`, 2026-11-29 운영자 승인)은 이름이 든 메일을
-   Gmail SMTP를 거쳐 운영자 메일로 보낸다.** DB에는 이름 대신 HMAC 지문만(`notified_reservations`),
-   Inngest step 출력에는 건수만 남긴다 — 예약 목록을 step 밖으로 넘기지 말 것. `docs/notes/mail-notify.md`.
+   **예외 하나 — 예약 알림 [메일 보내기](`/api/mail/notify/send`, 2026-11-29 운영자 승인)는 이름이 든
+   메일을 Gmail SMTP를 거쳐 운영자 메일로 보낸다.** 운영자가 버튼을 누를 때만이다(2026-12-06 자동 발송 제거).
+   DB에는 이름 대신 HMAC 지문만(`notified_reservations`). `docs/notes/mail-notify.md`.
 3. `RESORT_CRED_SECRET`이 32바이트(base64 decode 후)가 아니면 `crypto.ts`가 에러를 던지도록 검증.
 4. `/api/cron/*`, `/api/inngest/*` 외 모든 라우트는 `proxy.ts`에서 세션 검증.
 5. **`ResortAccount.memo`는 암호화되지 않는다** — 평문 컬럼이고 `/admin/accounts`
@@ -120,7 +120,7 @@
 | 수동 요금 입력 | `docs/notes/manual-rates.md` |
 | 소노 변형 수집 | `docs/notes/sono-variants.md` |
 | 마감일 계산기 | `docs/notes/deadline-calculator.md` |
-| 예약 자동 알림(메일) | `docs/notes/mail-notify.md` |
+| 예약 알림 메일(NEW 뱃지 · 수동 발송) | `docs/notes/mail-notify.md` |
 | 리조트별 크롤러 | `docs/crawlers/{lotte,sono,resom,oakvalley,hanwha,kensington}.md` |
 
 새 기록도 같은 규칙으로 적는다 — 근거·실측·날짜별 경과는 `docs/` 쪽에, 여기에는 규칙 한두 줄만.
@@ -130,7 +130,8 @@
 
 - 리조트 6곳 · 67지점 운영(롯데 4 · 소노 32 · 리솜 3 · 오크밸리 2 · 한화 16 · 켄싱턴 10).
 - 정기 수집: **매일 09:00 KST 1회**(Inngest 크론 `scheduled-refresh`) + 12:00 KST Vercel Cron 백스톱.
-- 예약 자동 알림: **매일 13:00 KST**(Inngest 크론 `reservation-watch`, 롯데 제외, 발송 Gmail SMTP `SMTP_USER`·`SMTP_PASS`).
+- 예약 알림 메일: **자동 발송 없음**(2026-12-06 크론 제거). `/mail`에서 불러온 예약 중 안 보낸 것에 NEW,
+  [메일 보내기]로 내 메일에 보낸다(Gmail SMTP `SMTP_USER`·`SMTP_PASS`).
 - 함수 리전 `icn1`(서울), Vercel Hobby(`maxDuration` 60초, 런타임 로그 미보관 → 증거는 `crawl_logs`).
 - `stayhome` 브랜치 push = 프로덕션 배포(Git 연동). 다른 브랜치 push는 `vercel.json`의 `ignoreCommand`가
   빌드를 건너뛴다(한 저장소에 프로젝트가 브랜치별로 있다).

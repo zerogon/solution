@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth-helpers";
 import { fetchResortReservations } from "@/crawlers/reservations-run";
 import { isMailResortKey } from "@/lib/mail/resorts";
+import { annotateReservations } from "@/lib/mail/notice";
 import {
   FETCHABLE_RESORTS,
   NAME_QUERY_MAX,
@@ -21,7 +22,8 @@ const NO_STORE = { "Cache-Control": "no-store, private" };
  * `name`은 사이트가 이름으로 찾아 주는 리조트(롯데)에서 필수이고, 나머지는 무시한다.
  *
  * 리조트 사이트에 실제로 로그인해서 예약내역을 읽으므로 콜드 로그인이면 20~30초가 걸린다.
- * 결과는 저장하지 않고, 로그에는 건수만 남긴다(`reservations.ts`).
+ * 결과는 저장하지 않고, 로그에는 건수만 남긴다(`reservations.ts`). 각 예약에는 알림 상태
+ * (`notice` — NEW/보냄)를 붙인다. 표에는 이름 없이 HMAC 지문만 남는다(`lib/mail/notice.ts`).
  */
 export async function GET(req: Request) {
   await requireSession();
@@ -41,7 +43,12 @@ export async function GET(req: Request) {
   }
 
   try {
-    const reservations = await fetchResortReservations(slug, { name: name || undefined });
+    const fetched = await fetchResortReservations(slug, { name: name || undefined });
+    // 알림 상태(NEW · 보냄)를 붙인다. 실패해도 목록은 돌려준다 — 뱃지만 빠진다.
+    const reservations = await annotateReservations(slug, fetched).catch((e) => {
+      console.warn(`[reservations ${slug}] notice failed`, e instanceof Error ? e.message : String(e));
+      return fetched;
+    });
     const body: FetchReservationsResponse = { reservations, fetchedAt: new Date().toISOString() };
     return NextResponse.json(body, { headers: NO_STORE });
   } catch (e) {

@@ -371,13 +371,14 @@ model AuditLog {
   @@map("audit_logs")
 }
 
-// ---------- 예약확정 메일 자동 알림 ----------
+// ---------- 예약확정 메일 알림 (NEW 뱃지 + 수동 발송) ----------
 
-/// `/mail` 자동 알림 설정 — 행은 하나뿐이다(`id = "default"`).
+/// `/mail` 알림 메일 발송 설정 — 행은 하나뿐이다(`id = "default"`).
 ///
 /// 사람이 누르는 `/mail`은 서명·로고·안내 이미지를 브라우저(`localStorage`)에만 둔다.
-/// 자동 알림은 브라우저가 없을 때 메일을 만들어야 하므로 그 값의 **사본**을 여기 둔다 —
-/// 화면의 "지금 브라우저 값으로 저장"이 덮어쓴다(둘이 어긋나면 자동 메일만 옛 서명이다).
+/// [메일 보내기]는 서버가 메일을 만들므로 그 값의 **사본**을 여기 둔다 —
+/// 화면의 "저장"이 덮어쓴다(둘이 어긋나면 알림 메일만 옛 서명이다).
+/// 2026-11-29~12-06에는 크론이 자동 발송했다. 지금은 사람이 버튼을 누를 때만 보낸다.
 ///
 /// **평문이다.** 서명에 휴대폰·메일이 들어간다. 자격증명을 넣는 칸은 없다.
 model MailNotifySetting {
@@ -385,6 +386,7 @@ model MailNotifySetting {
 
   /// 받는 사람 — 운영자 본인의 메일. 구성원에게 전달은 사람이 한다.
   toEmail String  @map("to_email")
+  /// 미사용(2026-12-06 자동 발송 제거). 프로덕션 `db push` 없이 배포하려고 컬럼을 남겼다.
   enabled Boolean @default(false)
 
   /// `MailSignature` (src/lib/mail/body.ts)
@@ -394,13 +396,12 @@ model MailNotifySetting {
   /// `Partial<Record<MailResortKey, dataUrl>>` — 리조트별 고정 안내 이미지
   fixedImages Json @default("{}") @map("fixed_images")
 
-  /// 기준선을 잡은 리조트. 여기 없는 리조트의 첫 확인은 **보내지 않고** 그때 있던 예약을 전부
-  /// "이미 본 것"으로 적는다 — 안 그러면 알림을 켜는 순간 앞으로의 예약 전부가 한꺼번에 발송된다.
+  /// 기준선을 잡은 리조트. 여기 없는 리조트를 처음 불러올 때 그때 있던 예약을 전부
+  /// "이미 본 것"으로 적는다 — 안 그러면 앞으로의 예약 전부가 NEW로 뜬다(`lib/mail/notice.ts`).
   /// 예약 0건인 리조트도 기준선을 잡았다는 사실이 남아야 해서 지문 표의 행 수로 판정하지 않는다.
-  /// 알림을 끈 상태에서 켜면 비운다(그 사이의 예약을 몰아 보내지 않는다).
   baselinedSlugs ResortSlug[] @default([]) @map("baselined_slugs")
 
-  /// 마지막 확인 결과(리조트별 건수·오류). 이름은 들어가지 않는다.
+  /// 미사용(2026-12-06 크론 제거) — 예전 자동 확인의 마지막 결과. 컬럼만 남겼다.
   lastRunAt  DateTime? @map("last_run_at")
   lastResult Json?     @map("last_result")
 
@@ -409,7 +410,7 @@ model MailNotifySetting {
   @@map("mail_notify_settings")
 }
 
-/// 자동 알림이 **이미 본** 예약의 지문. "새 예약"은 여기 없는 지문이다.
+/// **이미 본** 예약의 지문. NEW 뱃지는 여기 없는 지문이다. `notifiedAt`이 있으면 [메일 보내기]로 보낸 것.
 ///
 /// ⚠️ 구성원 이름을 저장하지 않는다(CLAUDE.md 보안 규칙 2). `fingerprint`는 이름을 포함한
 /// 칸들의 **HMAC**이라(키 = `RESORT_CRED_SECRET`에서 유도) 표만 가지고는 이름을 되짚을 수 없다.
@@ -418,9 +419,9 @@ model NotifiedReservation {
   id          String     @id @default(uuid())
   slug        ResortSlug
   fingerprint String
-  /// 정리용 — 퇴실일이 지난 행은 다음 확인이 지운다.
+  /// 정리용 — 퇴실일이 지난 행은 다음 불러오기가 지운다.
   checkout    DateTime   @db.Date
-  /// null = 기준선(알림을 켤 때 이미 있던 예약 — 보내지 않았다).
+  /// null = 기준선(처음 불러올 때 이미 있던 예약 — 보내지 않았다).
   notifiedAt  DateTime?  @map("notified_at")
   createdAt   DateTime   @default(now()) @map("created_at")
 

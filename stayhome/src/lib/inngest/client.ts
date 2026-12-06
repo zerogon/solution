@@ -13,10 +13,6 @@ export interface CrawlWindow {
 }
 
 type Events = {
-  /** 예약 자동 알림을 지금 한 번 돌린다(`/mail`의 "지금 확인"). 크론과 같은 함수다. */
-  "mail/reservation-watch.requested": {
-    data: { triggeredBy?: string };
-  };
   "resort/crawl.requested": {
     data: {
       slug: ResortSlug;

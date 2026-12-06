@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CloudDownload, Copy, Loader2, Mail, RotateCcw } from "lucide-react";
+import { CloudDownload, Copy, Loader2, Mail, RotateCcw, Send } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn, diffDaysIso } from "@/lib/utils";
@@ -25,6 +25,7 @@ import {
 } from "@/lib/mail/reservation";
 import { LEAD_DAYS } from "@/components/app-shell/deadline-shared";
 import { loadFixedImages, loadSignature, store } from "./mail-store";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -42,6 +43,10 @@ import { Input } from "@/components/ui/input";
  * 메일 이미지는 로고·고정 안내 이미지뿐이다.
  * 메일(.eml · 본문 복사)은 전부 이 브라우저 안에서 만들어진다. 불러온 예약 목록은 화면
  * 상태로만 들고 있고, 예약자 정보는 어디에도 저장하지 않는다.
+ *
+ * 목록의 **NEW**는 아직 알림 메일을 보내지 않은 예약이다(서버가 지문과 대조해 붙인다 — `lib/mail/notice.ts`).
+ * 그 옆 [메일 보내기]는 서버가 만든 예약확정 메일을 **설정한 내 메일 주소로** 보낸다(`/api/mail/notify/send`).
+ * 2026-12-06까지는 크론이 자동으로 보냈고, 운영자 요청으로 이 수동 방식으로 바꿨다.
  */
 
 const FIELD_IDS = [
@@ -135,6 +140,8 @@ export function MailComposer() {
   /** 사람 이름이 지정된 예약만 — 법인 명의(이름 null)가 대부분이라 기본으로 숨긴다. */
   const [peopleOnly, setPeopleOnly] = useState(true);
   const [pickedKey, setPickedKey] = useState<string | null>(null);
+  /** [메일 보내기] 중인 예약의 key. 한 번에 한 통만 보낸다. */
+  const [sendingKey, setSendingKey] = useState<string | null>(null);
   // 처음 열 때 이름이 비어 있으면 서명 칸을 펼쳐 둔다. 값으로 묶으면 이름을 치는 순간 접힌다.
   const [signatureOpen] = useState(() => !signature.name);
 
@@ -240,6 +247,49 @@ export function MailComposer() {
       setFetching(false);
     }
   }, [resort, needName, nameQuery]);
+
+  /** 아직 알림 메일을 보내지 않은 예약 수 — 목록 머리의 "보낼 대상 N건". */
+  const newCount = useMemo(
+    () => (fetchedList ? fetchedList.filter((r) => r.notice === "new").length : 0),
+    [fetchedList],
+  );
+
+  /**
+   * NEW 예약 한 건의 예약확정 메일을 **설정한 내 메일 주소로** 보낸다(`/api/mail/notify/send`).
+   * 본문은 서버가 불러온 값 그대로 만든다 — 아래 칸에서 고친 값은 실리지 않는다.
+   * 보내면 그 행을 "보냄"으로 바꾼다(서버에도 지문으로 적혀 다시 불러와도 NEW가 아니다).
+   */
+  const sendNotice = useCallback(
+    async (r: FetchedReservation) => {
+      const forResort = resort;
+      setSendingKey(r.key);
+      try {
+        const res = await fetch("/api/mail/notify/send", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resort: forResort, reservation: r }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.message ?? body?.error ?? `HTTP ${res.status}`);
+        const sentAt = (body?.sentAt as string | undefined) ?? new Date().toISOString();
+        setFetched((prev) =>
+          prev && prev.resort === forResort
+            ? {
+                ...prev,
+                list: prev.list.map((x) => (x.key === r.key ? { ...x, notice: "sent", sentAt } : x)),
+              }
+            : prev,
+        );
+        toast.success(`${r.name ?? "예약"} 님 예약확정 메일을 내 메일로 보냈습니다.`);
+      } catch (e) {
+        toast.error(`보내지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setSendingKey(null);
+      }
+    },
+    [resort],
+  );
 
   /** 목록에서 고른 예약으로 칸을 **통째로** 채운다 — 고른 한 건이 출처라 이전 값을 남기지 않는다. */
   const applyReservation = useCallback(
@@ -481,6 +531,13 @@ export function MailComposer() {
                       )}{" "}
                       · 예약을 누르면 아래 칸이 채워집니다
                     </p>
+                    {newCount > 0 && (
+                      <p className="flex items-center gap-1.5 text-xs font-medium text-primary">
+                        <Badge className="h-4 px-1.5 text-[10px] font-semibold">NEW</Badge>
+                        보낼 대상 <span className="font-mono tabular-nums">{newCount}</span>건 — 메일 보내기를
+                        누르면 내 메일로 갑니다
+                      </p>
+                    )}
                     <ul className="max-h-80 space-y-1 overflow-y-auto pr-1">
                       {visibleList.length === 0 && (
                         <li className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
@@ -492,18 +549,39 @@ export function MailComposer() {
                         </li>
                       )}
                       {visibleList.map((r) => (
-                        <li key={r.key}>
+                        <li
+                          key={r.key}
+                          className={cn(
+                            "flex items-stretch rounded-lg border transition-colors",
+                            pickedKey === r.key && "border-primary bg-primary/5",
+                            r.notice === "new" && pickedKey !== r.key && "border-primary/40",
+                          )}
+                        >
                           <button
                             type="button"
                             onClick={() => applyReservation(r)}
-                            className={cn(
-                              "w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-muted",
-                              pickedKey === r.key && "border-primary bg-primary/5",
-                            )}
+                            className="min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
                           >
                             <span className="flex items-baseline justify-between gap-2">
-                              <span className={cn("font-medium", !r.name && "text-muted-foreground")}>
-                                {r.name ?? "법인 명의 (사용자 미지정)"}
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span className={cn("truncate font-medium", !r.name && "text-muted-foreground")}>
+                                  {r.name ?? "법인 명의 (사용자 미지정)"}
+                                </span>
+                                {r.notice === "new" && (
+                                  <Badge className="h-4 px-1.5 text-[10px] font-semibold">NEW</Badge>
+                                )}
+                                {r.notice === "sent" && r.sentAt && (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                                    보냄{" "}
+                                    <span className="font-mono tabular-nums">
+                                      {new Date(r.sentAt).toLocaleDateString("ko-KR", {
+                                        timeZone: "Asia/Seoul",
+                                        month: "numeric",
+                                        day: "numeric",
+                                      })}
+                                    </span>
+                                  </span>
+                                )}
                               </span>
                               <span className="shrink-0 font-mono text-xs tabular-nums">
                                 {fmtDot(r.checkin)} · {diffDaysIso(r.checkin, r.checkout)}박
@@ -513,6 +591,22 @@ export function MailComposer() {
                               {[r.region, r.roomType, r.status].filter(Boolean).join(" · ")}
                             </span>
                           </button>
+                          {r.notice === "new" && (
+                            <div className="flex shrink-0 items-center pr-2">
+                              <Button
+                                size="sm"
+                                disabled={sendingKey !== null}
+                                onClick={() => void sendNotice(r)}
+                              >
+                                {sendingKey === r.key ? (
+                                  <Loader2 className="animate-spin" />
+                                ) : (
+                                  <Send />
+                                )}
+                                메일 보내기
+                              </Button>
+                            </div>
+                          )}
                         </li>
                       ))}
                     </ul>

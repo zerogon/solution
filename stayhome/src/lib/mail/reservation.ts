@@ -29,6 +29,14 @@ export interface FetchedReservation {
   roomType: string | null;
   /** 사이트가 붙인 상태 이름 ("확정예약" 등). */
   status: string;
+  /**
+   * 예약 알림 상태 — 서버가 지문(`notified_reservations`)과 대조해 붙인다(`notice.ts`).
+   * `"new"` = 아직 알림 메일을 보내지 않은 예약(화면의 NEW 뱃지 · [메일 보내기]),
+   * `"sent"` = 보냄(`sentAt`), 없음 = 법인 명의·지난 예약·기준선(알림 이전부터 있던 예약).
+   */
+  notice?: "new" | "sent";
+  /** `notice === "sent"`일 때 보낸 시각(ISO). */
+  sentAt?: string;
 }
 
 export interface FetchReservationsResponse {

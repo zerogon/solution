@@ -3,8 +3,8 @@ import { parseIcsHolidays, type ParsedFeed } from "@/lib/holidays-ical";
 import type { HolidayMap } from "@/lib/holidays-kr";
 
 /**
- * 한국 공휴일 피드(Google 공개 캘린더) 가져오기 — `/api/holidays`와 예약 자동 알림
- * (`reservation-watch`)이 같이 쓴다. 설계 근거는 `src/app/api/holidays/route.ts` 헤더.
+ * 한국 공휴일 피드(Google 공개 캘린더) 가져오기 — `/api/holidays`와 예약 알림 발송
+ * (`/api/mail/notify/send`·`/test`)이 같이 쓴다. 설계 근거는 `src/app/api/holidays/route.ts` 헤더.
  */
 
 const FEED_URL =
