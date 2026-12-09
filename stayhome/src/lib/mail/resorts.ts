@@ -29,8 +29,6 @@ export interface MailResort {
    * `extra.<키>`의 기본값이 된다(`phrases.ts`). 고정 문구라 이스케이프하지 않는다.
    */
   extraAfterTable?: string;
-  /** 고정 안내 이미지·추가 문구를 캡처보다 먼저 넣는다 (호반의 기존 메일 순서). */
-  guideFirst?: boolean;
   /** 붙여넣은 글자에서 리조트를 알아보는 단어. */
   keywords: string[];
   /** 이 리조트에만 있는 라벨. 있으면 공통 라벨 대신 이것만 쓴다 (다른 '성명' 칸을 잘못 잡지 않도록). */
@@ -121,7 +119,6 @@ export const MAIL_RESORTS: Record<MailResortKey, MailResort> = {
     label: "호반리조트",
     keywords: ["호반", "리솜", "resom", "hoban", "레스트리", "스플라스"],
     contact: "취소요청 메일 회신 부탁드립니다",
-    guideFirst: true,
     // '실이용자명'이 예약자명, '투숙객실' 전체가 객실타입, 리조트명이 지역.
     labels: { name: ["실이용자명", "실이용자"], roomType: ["투숙객실"] },
     regionMap: { 포레스트: "제천", 레스트리: "제천", 스플라스: "덕산", 아일랜드: "안면도" },

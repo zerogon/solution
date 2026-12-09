@@ -179,8 +179,9 @@ export function buildBody(d: MailData, img: MailImages, opts: BuildBodyOptions =
     extraId && extraText
       ? `<p style="${P}"${edit(extraId)}>${fill(extraText)}</p><p style="${P}">&nbsp;</p>`
       : "";
-  // 호반: 스파 안내 이미지 → 스파 문구 → 예약 캡처. 그 외: 예약 캡처 → 안내 이미지 → 추가 문구.
-  h += r.guideFirst ? fixedHtml + extra + capHtml : capHtml + fixedHtml + extra;
+  // 순서는 전 리조트 공통: 고정 안내 이미지 → 추가 문구 → 예약 캡처(2026-12-09 운영자 요청 —
+  // 그전에는 호반만 이 순서였고 나머지는 캡처가 먼저였다).
+  h += fixedHtml + extra + capHtml;
   // 캡처는 선택이다(예약 불러오기가 생긴 뒤로). 없으면 자리 표시도 남기지 않는다 —
   // 그 표시가 메일에 그대로 나가면 빠뜨린 것처럼 읽힌다.
 
