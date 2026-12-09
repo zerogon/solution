@@ -5,6 +5,7 @@ import { getHolidays } from "@/lib/holidays-server";
 import { holidayOracle } from "@/lib/holidays-kr";
 import { composeReservationMail, fingerprintOf } from "@/lib/mail/auto";
 import { assetsOf, loadNotifySetting } from "@/lib/mail/notify-settings";
+import { coercePhrases } from "@/lib/mail/phrases";
 import { FETCHABLE_RESORTS, type FetchedReservation } from "@/lib/mail/reservation";
 import { isMailResortKey } from "@/lib/mail/resorts";
 import { mailConfigured, sendMail } from "@/lib/mail/send";
@@ -40,8 +41,32 @@ function coerceReservation(v: unknown): FetchedReservation | null {
   };
 }
 
+/** 캡처 한도. 화면(`MailComposer`의 `MAX_CAPTURES`·`MAX_CAPTURE_CHARS`)보다 조금 넉넉하게 — 요청 본문은 Vercel 4.5MB. */
+const MAX_CAPTURES = 5;
+const MAX_CAPTURE_CHARS = 4_000_000;
+const CAPTURE_DATA_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
+
 /**
- * `POST /api/mail/notify/send` — `{ resort: MailResortKey, reservation: FetchedReservation }`.
+ * 요청 본문의 `captures` → 이미지 data URL 배열. 없으면 `[]`, 모양이 어긋나면 `null`(400).
+ * 이미지가 아닌 것이 메일 첨부로 나가지 않게 형식을 고정한다. 저장하지도 로그에 남기지도 않는다.
+ */
+function coerceCaptures(v: unknown): string[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > MAX_CAPTURES) return null;
+  let total = 0;
+  for (const u of v) {
+    if (typeof u !== "string") return null;
+    total += u.length;
+    if (total > MAX_CAPTURE_CHARS || !CAPTURE_DATA_URL.test(u)) return null;
+  }
+  return v as string[];
+}
+
+/**
+ * `POST /api/mail/notify/send` — `{ resort: MailResortKey, reservation: FetchedReservation, captures?: string[] }`.
+ * `phrases`는 운영자가 미리보기에서 고친 문구다(브라우저에만 저장돼 있어 요청마다 실려 온다) — 허용 형태가
+ * 아닌 항목은 버리고 기본 문구로 나간다. 서버에 저장하지 않는다.
+ * `captures`는 운영자가 화면에서 올린 예약 화면 캡처(data URL)다 — 본문의 예약 정보 표 아래에 들어간다.
  * 불러온 예약 한 건의 예약확정 메일을 **설정한 내 메일 주소로** 보내고, 그 예약을 "보냄"으로 적는다.
  * 화면의 NEW 뱃지 옆 [메일 보내기]가 부른다. 본문은 예전 자동 알림과 같다(`composeReservationMail` —
  * "안녕하세요"부터, 받은 그대로 전달한다).
@@ -57,6 +82,14 @@ export async function POST(req: Request) {
   if (!slug || !reservation) {
     return NextResponse.json(
       { error: "bad_request", message: "보낼 예약 정보가 올바르지 않습니다." },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+
+  const captures = coerceCaptures(body?.captures);
+  if (!captures) {
+    return NextResponse.json(
+      { error: "bad_captures", message: "캡처 이미지가 올바르지 않거나 너무 큽니다." },
       { status: 400, headers: NO_STORE },
     );
   }
@@ -81,6 +114,8 @@ export async function POST(req: Request) {
     slug,
     reservation,
     assets: assetsOf(s),
+    captures,
+    phrases: coercePhrases(body?.phrases),
     oracle: holidays ? holidayOracle(holidays.covered, holidays.years) : null,
   });
   try {

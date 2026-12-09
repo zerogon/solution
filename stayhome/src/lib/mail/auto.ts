@@ -3,6 +3,7 @@ import { deadlineIso } from "@/lib/business-days";
 import type { HolidayOracle } from "@/lib/holidays-kr";
 import { LEAD_DAYS } from "@/components/app-shell/deadline-shared";
 import { buildBody, subjectOf, type MailSignature } from "./body";
+import type { Phrases } from "./phrases";
 import { MAIL_RESORTS, type MailResortKey } from "./resorts";
 import type { FetchableSlug, FetchedReservation } from "./reservation";
 
@@ -96,12 +97,14 @@ function splitDataUrl(u: string): { type: string; b64: string } | null {
   return m ? { type: m[1], b64: m[2] } : null;
 }
 
-const extOf = (type: string) => (type === "image/jpeg" ? "jpg" : "png");
+const extOf = (type: string) =>
+  type === "image/jpeg" ? "jpg" : type === "image/gif" ? "gif" : type === "image/webp" ? "webp" : "png";
 
 /**
  * 운영자에게 가는 알림 한 통. 운영자가 **받은 그대로 구성원에게 전달**하므로 본문은 `/mail`이
  * 만드는 예약확정 메일에서 제목 줄만 뺀 것("안녕하세요"부터)이고, 안내 머리말도 `.eml` 첨부도 없다.
- * 첨부는 본문이 `cid:`로 가리키는 인라인 이미지(안내 이미지·로고)뿐이다.
+ * 첨부는 본문이 `cid:`로 가리키는 인라인 이미지(예약 캡처·안내 이미지·로고)뿐이다.
+ * `captures`는 운영자가 화면에서 올린 예약 화면 캡처(data URL)다 — 표 아래에 들어가고 저장하지 않는다.
  * 제목은 양식 제목 그대로다 — 전달하면 "FW:"만 붙는다(운영자 요청 2026-11-29).
  *
  * 빈칸(선결제 기한·판정 못 한 취소 마감일 등)은 본문의 노란 □□로 남는다 — 전달 전에 채울 것.
@@ -113,6 +116,9 @@ export function composeReservationMail(opts: {
   reservation: FetchedReservation;
   assets: AutoMailAssets;
   oracle: HolidayOracle | null;
+  captures?: string[];
+  /** 운영자가 미리보기에서 고친 문구 — 요청에 실려 온 것을 `coercePhrases`로 거른 값. */
+  phrases?: Phrases;
 }): ComposedMail {
   const { slug, reservation: r, assets, oracle } = opts;
   const key = mailKeyFor(slug, r);
@@ -136,24 +142,29 @@ export function composeReservationMail(opts: {
     signature: assets.signature,
   };
 
-  // 인라인 이미지: 안내 이미지 → 로고 순서. `buildBody`는 src 문자열만 받으므로 cid를 넘긴다.
-  const images = [
+  // 인라인 이미지: 캡처 → 안내 이미지 → 로고 순서. `buildBody`는 src 문자열만 받으므로 cid를 넘긴다.
+  const captureImages = (opts.captures ?? []).flatMap((url, i) => {
+    const split = splitDataUrl(url);
+    return split ? [{ role: `capture${i + 1}`, ...split, cid: `capture${i + 1}@stayhome` }] : [];
+  });
+  const fixedImages = [
     { role: "fixed" as const, url: assets.fixedImages[key] ?? null },
     { role: "logo" as const, url: assets.logo },
   ].flatMap(({ role, url }) => {
     const split = url ? splitDataUrl(url) : null;
     return split ? [{ role, ...split, cid: `${role}@stayhome` }] : [];
   });
+  const images = [...captureImages, ...fixedImages];
   const cidOf = (role: "fixed" | "logo") => {
-    const img = images.find((i) => i.role === role);
+    const img = fixedImages.find((i) => i.role === role);
     return img ? `cid:${img.cid}` : null;
   };
 
   // 받은 메일을 그대로 전달하므로 본문은 "안녕하세요"부터 — 제목 줄도 안내 상자도 없다.
   const body = buildBody(
     data,
-    { captures: [], fixed: cidOf("fixed"), logo: cidOf("logo") },
-    { omitTitle: true },
+    { captures: captureImages.map((i) => `cid:${i.cid}`), fixed: cidOf("fixed"), logo: cidOf("logo") },
+    { omitTitle: true, phrases: opts.phrases },
   );
 
   return {

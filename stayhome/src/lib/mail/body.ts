@@ -1,5 +1,6 @@
 import { parseDate } from "@/lib/utils";
-import type { MailResort } from "./resorts";
+import { mailResortKeyOf, type MailResort } from "./resorts";
+import { PHRASE_DEFAULTS, type Phrases } from "./phrases";
 
 /**
  * 예약확정 메일 본문(HTML). 받는 쪽이 Outlook(Word 엔진)이라 전부 인라인 스타일이고,
@@ -73,11 +74,23 @@ export function nightsOf(checkin: string, checkout: string): number | null {
   return Math.round((parseDate(checkout).getTime() - parseDate(checkin).getTime()) / 86_400_000);
 }
 
-/**
- * @param opts.omitTitle 첫 줄(메일 제목을 본문에 한 번 더 적은 줄)을 뺀다 — 자동 알림은 받은 메일을
- *   그대로 전달하므로 본문이 "안녕하세요"부터 시작해야 한다. `/mail` 화면 경로는 쓰지 않는다.
- */
-export function buildBody(d: MailData, img: MailImages, opts: { omitTitle?: boolean } = {}): string {
+export interface BuildBodyOptions {
+  /**
+   * 첫 줄(메일 제목을 본문에 한 번 더 적은 줄)을 뺀다 — 알림 메일은 받은 메일을 그대로 전달하므로
+   * 본문이 "안녕하세요"부터 시작해야 한다. `/mail` 화면 경로는 쓰지 않는다.
+   */
+  omitTitle?: boolean;
+  /** 운영자가 미리보기에서 고친 문구(블록 id → HTML). 없는 블록은 기본 문구(`phrases.ts`). */
+  phrases?: Phrases;
+  /**
+   * 미리보기용 — 문구 블록에 `data-k` + `contenteditable`을, 토큰에 `data-t`를 붙인다.
+   * **메일로 나가는 본문(.eml · 복사 · 발송)에는 켜지 않는다.** Outlook 보정도 건너뛴다
+   * (고친 DOM을 그대로 양식으로 되읽기 때문에 깨끗해야 한다).
+   */
+  editable?: boolean;
+}
+
+export function buildBody(d: MailData, img: MailImages, opts: BuildBodyOptions = {}): string {
   const F = "font-family:'맑은 고딕','Malgun Gothic',sans-serif;font-size:10pt;";
   const P = `margin:0;${F}`;
   const th = `border:1px solid #000;background:#F7CAAC;padding:2px 7px;text-align:center;font-weight:bold;${F}`;
@@ -87,47 +100,71 @@ export function buildBody(d: MailData, img: MailImages, opts: { omitTitle?: bool
   const G = `color:#696B75;${F}`;
 
   const r = d.resort;
+  const rKey = mailResortKeyOf(r);
   const s = d.signature;
-  const cancelTxt = d.cancelIso ? fmtMd(d.cancelIso) : BLANK;
-  const contact = r.contact ?? "연락 부탁드립니다";
-  const priceNote = r.prepay
-    ? `(${d.prepay ? fmtDot(d.prepay) : BLANK}까지 선결제 필수)`
-    : "(현장결제 필수)";
   const nights = nightsOf(d.checkin, d.checkout);
   const nightsTxt = nights && nights > 0 ? `${nights}박${nights + 1}일` : BLANK;
   const blue = (inner: string) => `<b><span style="color:blue">${inner}</span></b>`;
 
+  // ── 문구 블록 ──────────────────────────────────────────────────────────────
+  // 토큰은 문구가 아니라 값이다(이미 이스케이프된 HTML). 문구를 고쳐도 예약마다 새로 채워진다.
+  const tokens: Record<string, string> = {
+    cancel: d.cancelIso ? fmtMd(d.cancelIso) : BLANK,
+    team: esc(s.team),
+    name: val(s.name),
+    prepay: d.prepay ? fmtDot(d.prepay) : BLANK,
+  };
+  const tpl = (id: string) => opts.phrases?.[id] ?? PHRASE_DEFAULTS[id] ?? "";
+  const fill = (html: string) =>
+    html.replace(/\{\{(\w+)\}\}/g, (m, t: string) =>
+      Object.prototype.hasOwnProperty.call(tokens, t)
+        ? opts.editable
+          ? `<span data-t="${t}" contenteditable="false">${tokens[t]}</span>`
+          : tokens[t]
+        : m,
+    );
+  const edit = (id: string) => (opts.editable ? ` data-k="${id}" contenteditable="true"` : "");
+  /** 문단 블록. 문구를 통째로 지웠으면(빈 문자열) 문단 자체를 내지 않는다. */
+  const para = (id: string, style = "") => {
+    const t = tpl(id);
+    return t ? `\n<p style="${P}${style}"${edit(id)}>${fill(t)}</p>` : "";
+  };
+  /** 표의 라벨 칸. 비워도 칸은 남는다. */
+  const cell = (id: string, style: string, span = "") =>
+    `<td${span} style="${style}"${edit(id)}>${fill(tpl(id))}</td>`;
+  /** 값 칸 안에 끼는 짧은 문구(요금 옆 결제 안내). */
+  const inline = (id: string) => {
+    const t = fill(tpl(id));
+    return opts.editable ? `<span${edit(id)}>${t}</span>` : t;
+  };
+  const blank = `\n<p style="${P}">&nbsp;</p>`;
+
   let h = `<div style="${F}">${opts.omitTitle ? "" : `
-<p style="${P}">${esc(subjectOf(r))}</p>`}
-<p style="${P}">안녕하세요</p>
-<p style="${P}">${esc(s.team)} ${val(s.name)}입니다.</p>
-<p style="${P}">&nbsp;</p>
-<p style="${P}">신청하신 휴양소와 관련하여 객실 예약 확정 안내 드립니다.</p>
-<p style="${P}">&nbsp;</p>
-<p style="${P}margin-left:22pt"><b>[휴양소 예약 및 이용안내]</b></p>
-<p style="${P}margin-top:5pt;margin-left:21pt"><b>1.&nbsp;&nbsp; </b>객실 취소는 입실일 기준 10일 전이므로<b> <span style="background:yellow">취소는 ${cancelTxt}까지</span> </b>${contact}.</p>
-<p style="${P}margin-top:5pt;margin-left:40pt;line-height:150%"><b><span style="background:yellow">(*10일 후 취소 시 1년간 신청 제한 및 위약금 발생)</span></b></p>
-<p style="${P}margin-left:20pt"><b><span style="color:blue">2. 해당 리조트에서 알림톡 발송되었으며, 일정 및 객실 타입 필히 확인 부탁드립니다.</span></b></p>`;
+<p style="${P}">${esc(subjectOf(r))}</p>`}`;
+  h += para("hello") + para("intro") + blank + para("lead") + blank;
+  h += para("guideTitle", "margin-left:22pt");
+  // 1번 항목의 끝 문구가 다른 리조트(호반)는 블록이 따로다.
+  h += para(r.contact && rKey ? `rule1.${rKey}` : "rule1", "margin-top:5pt;margin-left:21pt");
+  h += para("rule1note", "margin-top:5pt;margin-left:40pt;line-height:150%");
+  h += para("rule2", "margin-left:20pt");
   if (r.prepay) {
-    h += `
-<p style="${P}margin-top:5pt;margin-left:20pt;line-height:150%"><b>3. 선 결제 방법: </b>알림톡 즉시결제 바로가기 URL → 개인 회원가입 → 로그아웃 → 즉시결제 바로가기 URL → 결제대기 페이지 → 결제완료</p>
-<p style="${P}margin-top:5pt;margin-left:30pt;line-height:150%"><b><span style="color:red">※주의사항※ 개인 계정에서 예약취소 시 금액 환불만 진행되며 예약취소는 진행되지 않습니다.</span></b></p>
-<p style="${P}margin-top:5pt;margin-left:90pt;line-height:150%"><b><span style="color:red">예약취소를 원하시면 반드시 ${esc(s.team)} 담당자에게 문의 바랍니다.</span></b></p>`;
+    h += para("prepay3", "margin-top:5pt;margin-left:20pt;line-height:150%");
+    h += para("prepayWarn1", "margin-top:5pt;margin-left:30pt;line-height:150%");
+    h += para("prepayWarn2", "margin-top:5pt;margin-left:90pt;line-height:150%");
   }
-  h += `
-<p style="${P}">&nbsp;</p>
+  const priceNote = inline(r.prepay ? "priceNotePrepay" : "priceNoteOnsite");
+  h += `${blank}
 <table cellspacing="0" cellpadding="0" style="margin-left:37pt;border-collapse:collapse;width:427px">
-<tr><td colspan="4" style="${th}">예약 정보</td></tr>
-<tr><td style="${th}width:103px">예약자명</td><td colspan="3" style="${td}">${val(d.name)}</td></tr>
-<tr><td style="${th}">리조트명</td><td colspan="3" style="${td}">${esc(r.name)}</td></tr>
-<tr><td style="${th}">예약번호</td><td colspan="3" style="${td}">${val(d.resNo)}</td></tr>
-<tr><td rowspan="2" style="${th}">예약일자</td><td style="${th2}width:113px">입실일</td><td style="${th2}width:106px">퇴실일</td><td style="${th2}width:104px">비고</td></tr>
+<tr>${cell("tblTitle", th, ' colspan="4"')}</tr>
+<tr>${cell("lblName", `${th}width:103px`)}<td colspan="3" style="${td}">${val(d.name)}</td></tr>
+<tr>${cell("lblResort", th)}<td colspan="3" style="${td}">${esc(r.name)}</td></tr>
+<tr>${cell("lblResNo", th)}<td colspan="3" style="${td}">${val(d.resNo)}</td></tr>
+<tr>${cell("lblDate", th, ' rowspan="2"')}${cell("lblIn", `${th2}width:113px`)}${cell("lblOut", `${th2}width:106px`)}${cell("lblNote", `${th2}width:104px`)}</tr>
 <tr><td style="${tdB}">${blue(d.checkin ? fmtDot(d.checkin) : BLANK)}</td><td style="${tdB}">${blue(d.checkout ? fmtDot(d.checkout) : BLANK)}</td><td style="${tdB}">${blue(nightsTxt)}</td></tr>
-<tr><td style="${th}">객실요금</td><td colspan="3" style="${td}">${blue(`${d.price ? `${d.price}원` : BLANK} ${priceNote}`)}</td></tr>
-<tr><td style="${th}">객실지역</td><td colspan="3" style="${td}">${val(d.region)}</td></tr>
-<tr><td style="${th}">객실타입</td><td colspan="3" style="${td}">${val(d.roomType)}</td></tr>
-</table>
-<p style="${P}">&nbsp;</p>`;
+<tr>${cell("lblPrice", th)}<td colspan="3" style="${td}">${blue(`${d.price ? `${d.price}원` : BLANK} ${priceNote}`)}</td></tr>
+<tr>${cell("lblRegion", th)}<td colspan="3" style="${td}">${val(d.region)}</td></tr>
+<tr>${cell("lblRoomType", th)}<td colspan="3" style="${td}">${val(d.roomType)}</td></tr>
+</table>${blank}`;
 
   const capHtml = img.captures
     .map((src) => `<p style="${P}"><img src="${src}" style="max-width:1025px" alt="예약 캡처"></p>`)
@@ -135,7 +172,13 @@ export function buildBody(d: MailData, img: MailImages, opts: { omitTitle?: bool
   const fixedHtml = img.fixed
     ? `<p style="${P}"><img src="${img.fixed}" style="max-width:700px" alt="안내 이미지"></p>`
     : "";
-  const extra = (r.extraAfterTable ?? "").replace(/<p style="margin:0">/g, `<p style="${P}">`);
+  // 표 아래 추가 안내(펫 등록 · 스파 할인) — 문단 하나 + 빈 줄. 문구를 지웠으면 빈 줄도 같이 뺀다.
+  const extraId = r.extraAfterTable && rKey ? `extra.${rKey}` : null;
+  const extraText = extraId ? tpl(extraId) : "";
+  const extra =
+    extraId && extraText
+      ? `<p style="${P}"${edit(extraId)}>${fill(extraText)}</p><p style="${P}">&nbsp;</p>`
+      : "";
   // 호반: 스파 안내 이미지 → 스파 문구 → 예약 캡처. 그 외: 예약 캡처 → 안내 이미지 → 추가 문구.
   h += r.guideFirst ? fixedHtml + extra + capHtml : capHtml + fixedHtml + extra;
   // 캡처는 선택이다(예약 불러오기가 생긴 뒤로). 없으면 자리 표시도 남기지 않는다 —
@@ -149,11 +192,7 @@ export function buildBody(d: MailData, img: MailImages, opts: { omitTitle?: bool
     s.website && `<a href="http://${esc(s.website.replace(/^https?:\/\//, ""))}" style="color:#0563C1">${esc(s.website.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a>`,
   ].filter(Boolean).join(" | ");
 
-  h += `
-<p style="${P}">안전한 휴양소 이용으로 즐거운 시간 보내시길 바랍니다😊</p>
-<p style="${P}">&nbsp;</p>
-<p style="${P}">감사합니다.</p>
-<p style="${P}">&nbsp;</p>
+  h += `${para("closing")}${blank}${para("thanks")}${blank}
 ${img.logo ? `<p style="${P}"><img src="${img.logo}" width="262" height="53" alt="로고"></p>` : ""}
 <p style="${P}">&nbsp;</p>
 ${s.slogan ? `<p style="${P}"><b><span style="color:#1F3864">${esc(s.slogan)}</span></b></p>` : ""}
@@ -161,7 +200,7 @@ ${s.slogan ? `<p style="${P}"><b><span style="color:#1F3864">${esc(s.slogan)}</s
 ${s.address ? `<p style="${P}"><span style="${G}">${esc(s.address)}</span></p>` : ""}
 ${links ? `<p style="${P}">${links}</p>` : ""}
 </div>`;
-  return forOutlook(h);
+  return opts.editable ? h : forOutlook(h);
 }
 
 /**

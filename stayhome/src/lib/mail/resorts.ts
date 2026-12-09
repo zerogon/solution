@@ -24,7 +24,10 @@ export interface MailResort {
   prepay?: boolean;
   /** 1번 항목 끝 문구. 기본 "연락 부탁드립니다". */
   contact?: string;
-  /** 표 아래 추가 안내 (HTML, 고정 문구라 이스케이프하지 않는다). */
+  /**
+   * 표 아래 추가 안내의 **기본 문구** — 문단 하나의 안쪽 HTML(줄바꿈은 `<br>`). 문구 블록
+   * `extra.<키>`의 기본값이 된다(`phrases.ts`). 고정 문구라 이스케이프하지 않는다.
+   */
   extraAfterTable?: string;
   /** 고정 안내 이미지·추가 문구를 캡처보다 먼저 넣는다 (호반의 기존 메일 순서). */
   guideFirst?: boolean;
@@ -37,9 +40,6 @@ export interface MailResort {
   /** 화면의 단어 → 객실지역 (호반: 리조트명이 지역을 뜻한다). */
   regionMap?: Record<string, string>;
 }
-
-const P0 = '<p style="margin:0">';
-const BLANK_P = `${P0}&nbsp;</p>`;
 
 export const MAIL_RESORTS: Record<MailResortKey, MailResort> = {
   daemyung: {
@@ -65,8 +65,8 @@ export const MAIL_RESORTS: Record<MailResortKey, MailResort> = {
       "여수", "천안", "제주", "홍천", "양평", "남해",
     ],
     extraAfterTable:
-      `${P0}<b><span style="color:red">*동반 펫 정보 등록 방법*</span></b></p>` +
-      `${P0}<b><span style="color:red">알림톡 결제대기 페이지 → 예약변경</span></b></p>${BLANK_P}`,
+      '<b><span style="color:red">*동반 펫 정보 등록 방법*</span></b><br>' +
+      '<b><span style="color:red">알림톡 결제대기 페이지 → 예약변경</span></b>',
   },
   lotte: {
     name: "롯데리조트",
@@ -126,7 +126,7 @@ export const MAIL_RESORTS: Record<MailResortKey, MailResort> = {
     labels: { name: ["실이용자명", "실이용자"], roomType: ["투숙객실"] },
     regionMap: { 포레스트: "제천", 레스트리: "제천", 스플라스: "덕산", 아일랜드: "안면도" },
     extraAfterTable:
-      `${P0}<b><span style="color:blue">스파 결제시 SK쉴더스 직원임을 말씀해 주시면 할인율이 적용됩니다. (사원증 및 사번 불필요)</span></b></p>${BLANK_P}`,
+      '<b><span style="color:blue">스파 결제시 SK쉴더스 직원임을 말씀해 주시면 할인율이 적용됩니다. (사원증 및 사번 불필요)</span></b>',
     regions: ["제천", "덕산", "안면도", "포레스트", "스플라스", "아일랜드"],
   },
 };
@@ -135,4 +135,9 @@ export const MAIL_RESORT_KEYS = Object.keys(MAIL_RESORTS) as MailResortKey[];
 
 export function isMailResortKey(v: unknown): v is MailResortKey {
   return typeof v === "string" && v in MAIL_RESORTS;
+}
+
+/** 설정 객체 → 그 키. 리조트 전용 문구 블록(`rule1.<키>` · `extra.<키>`)의 id를 만들 때 쓴다. */
+export function mailResortKeyOf(resort: MailResort): MailResortKey | null {
+  return MAIL_RESORT_KEYS.find((k) => MAIL_RESORTS[k] === resort) ?? null;
 }

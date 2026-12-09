@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CloudDownload, Copy, Loader2, Mail, RotateCcw, Send } from "lucide-react";
+import { CloudDownload, Copy, ImagePlus, Loader2, Mail, Pencil, RotateCcw, Send, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn, diffDaysIso } from "@/lib/utils";
@@ -11,6 +11,7 @@ import { holidayOracle } from "@/lib/holidays-kr";
 import { HOLIDAYS_QUERY_KEY, fetchHolidays } from "@/lib/holidays-client";
 import { buildBody, fmtDot, fmtMd, subjectOf, type MailSignature } from "@/lib/mail/body";
 import { buildEml, type EmlImage } from "@/lib/mail/eml";
+import { PHRASE_DEFAULTS, isPhraseId, isSafePhraseHtml, type Phrases } from "@/lib/mail/phrases";
 import {
   MAIL_RESORTS,
   MAIL_RESORT_KEYS,
@@ -24,7 +25,8 @@ import {
   type FetchedReservation,
 } from "@/lib/mail/reservation";
 import { LEAD_DAYS } from "@/components/app-shell/deadline-shared";
-import { loadFixedImages, loadSignature, store } from "./mail-store";
+import { loadFixedImages, loadPhrases, loadSignature, savePhrases, store } from "./mail-store";
+import { serializePhrase } from "./phrase-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,11 +40,19 @@ import { Input } from "@/components/ui/input";
  * 실제로 읽어 오고(`/api/mail/reservations`), 목록에서 사람을 고르면 칸이 채워진다. 채운 칸은 손으로
  * 고칠 수 있다.
  *
- * 2026-11-29 운영자 요청으로 예약 화면 **붙여넣기**(`parseReservationText`로 칸 채우기)와 **캡처 첨부**를
- * 뺐다. `lib/mail/parse.ts`는 남아 있다 — 소노·롯데·켄싱턴 예약 읽기 모듈이 사이트 글자를 읽는 데 쓴다.
- * 메일 이미지는 로고·고정 안내 이미지뿐이다.
+ * 2026-11-29 운영자 요청으로 예약 화면 **붙여넣기**(`parseReservationText`로 칸 채우기)를 뺐다.
+ * `lib/mail/parse.ts`는 남아 있다 — 소노·롯데·켄싱턴 예약 읽기 모듈이 사이트 글자를 읽는 데 쓴다.
+ *
+ * **예약 캡처 첨부**(선택)는 같은 날 뺐다가 2026-12-09에 되살렸다. 넣으면 메일의 예약 정보 표 아래에
+ * 그대로 들어간다(읽지 않는다). 캡처는 **고른 예약의 것**이다 — 다른 예약을 고르면 비운다.
  * 메일(.eml · 본문 복사)은 전부 이 브라우저 안에서 만들어진다. 불러온 예약 목록은 화면
- * 상태로만 들고 있고, 예약자 정보는 어디에도 저장하지 않는다.
+ * 상태로만 들고 있고, 예약자 정보와 캡처는 어디에도 저장하지 않는다. 캡처가 브라우저를 떠나는
+ * 길은 [메일 보내기] 하나다(서버 → Gmail SMTP → 내 메일, 저장 없음).
+ *
+ * **문구는 미리보기에서 직접 고친다**(2026-12-09). 본문은 문구 블록(`lib/mail/phrases.ts`)으로 나뉘어 있고,
+ * 블록을 클릭해 고치면 그 블록의 덮어쓰기가 브라우저에 저장돼 이후 모든 메일의 양식이 된다. 날짜·이름
+ * 같은 토큰은 고칠 수 없는 조각으로 남아 예약마다 새로 채워진다. 미리보기 DOM은 React가 아니라
+ * 아래 effect가 직접 쓴다 — 고치는 중에 다시 그려 커서를 날리지 않기 위해서다.
  *
  * 목록의 **NEW**는 아직 알림 메일을 보내지 않은 예약이다(서버가 지문과 대조해 붙인다 — `lib/mail/notice.ts`).
  * 그 옆 [메일 보내기]는 서버가 만든 예약확정 메일을 **설정한 내 메일 주소로** 보낸다(`/api/mail/notify/send`).
@@ -108,8 +118,23 @@ function readAsDataUrl(file: File): Promise<string> {
 
 const extOf = (dataUrl: string) => (dataUrl.startsWith("data:image/jpeg") ? "jpg" : "png");
 
+/** 캡처 한도 — [메일 보내기]의 요청 본문(Vercel 4.5MB)에 실려야 한다. 서버(`notify/send`)도 다시 본다. */
+const MAX_CAPTURES = 5;
+const MAX_CAPTURE_CHARS = 3_000_000;
+
 const selectClass =
   "h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+/**
+ * NEW(아직 안 보낸 예약)를 목록 맨 위로 — 묶음 안의 순서는 사이트가 준 그대로다(안정 정렬).
+ * **불러올 때 한 번만** 부른다. 렌더마다 정렬하면 [메일 보내기]를 누른 행이 "보냄"이 되는 순간
+ * 손 밑에서 아래로 튀어 내려간다.
+ */
+function newFirst<T extends { notice?: string | null }>(list: readonly T[]): T[] {
+  return [...list].sort(
+    (a, b) => Number(b.notice === "new") - Number(a.notice === "new"),
+  );
+}
+
 const MARK_CLASS = {
   auto: "border-emerald-300 bg-emerald-50",
   miss: "border-amber-300 bg-amber-50",
@@ -122,12 +147,17 @@ export function MailComposer() {
   });
   const [fields, setFields] = useState<Fields>(EMPTY_FIELDS);
   const [marks, setMarks] = useState<Marks>({});
+  /** 예약 화면 캡처(선택). 고른 예약의 것이다 — 다른 예약·리조트로 바꾸면 비운다. */
+  const [captures, setCaptures] = useState<EmlImage[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const [status, setStatus] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [to, setTo] = useState("");
   const [cancelManual, setCancelManual] = useState("");
   const [signature, setSignature] = useState<MailSignature>(loadSignature);
   const [fixedImages, setFixedImages] = useState(loadFixedImages);
   const [logo, setLogo] = useState<string | null>(() => store.get("logo"));
+  /** 미리보기에서 고친 문구(블록 id → HTML). 없는 블록은 기본 문구다. */
+  const [phrases, setPhrases] = useState<Phrases>(loadPhrases);
   /** 불러온 예약 목록. 리조트를 바꾸면 비운다 — 다른 리조트의 목록이 남아 있으면 안 된다. */
   const [fetched, setFetched] = useState<{
     resort: MailResortKey;
@@ -145,9 +175,14 @@ export function MailComposer() {
   // 처음 열 때 이름이 비어 있으면 서명 칸을 펼쳐 둔다. 값으로 묶으면 이름을 치는 순간 접힌다.
   const [signatureOpen] = useState(() => !signature.name);
 
+  const fileRef = useRef<HTMLInputElement>(null);
   const fixedFileRef = useRef<HTMLInputElement>(null);
   const logoFileRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  /** 글자가 바뀐 문구 블록 — 포커스가 나갈 때 이것만 저장한다. */
+  const dirtyPhrases = useRef(new Set<string>());
+  /** 방금 저장한 문구는 DOM이 이미 보여 주고 있다 — 다음 한 번은 미리보기를 다시 쓰지 않는다. */
+  const skipPreviewWrite = useRef(false);
 
   const cfg = MAIL_RESORTS[resort];
   const fixed = fixedImages[resort] ?? null;
@@ -182,7 +217,10 @@ export function MailComposer() {
   const subject = subjectOf(cfg);
 
   const bodyFor = useCallback(
-    (img: { fixed: string | null; logo: string | null }) =>
+    (
+      img: { captures: string[]; fixed: string | null; logo: string | null },
+      opts: { editable?: boolean } = {},
+    ) =>
       buildBody(
         {
           resort: cfg,
@@ -197,18 +235,68 @@ export function MailComposer() {
           cancelIso,
           signature,
         },
-        { captures: [], ...img },
+        img,
+        { phrases, editable: opts.editable },
       ),
-    [cfg, fields, priceText, cancelIso, signature],
+    [cfg, fields, priceText, cancelIso, signature, phrases],
   );
 
+  /** 미리보기용 — 문구 블록에 편집 표시가 붙어 있다. 메일로 나가는 것은 `mailHtml`이다. */
   const previewHtml = useMemo(
-    () => bodyFor({ fixed, logo }),
-    [bodyFor, fixed, logo],
+    () => bodyFor({ captures: captures.map((c) => c.dataUrl), fixed, logo }, { editable: true }),
+    [bodyFor, captures, fixed, logo],
   );
+  /** 본문 복사에 쓰는 깨끗한 본문(편집용 속성 없음 + Outlook 보정). */
+  const mailHtml = useMemo(
+    () => bodyFor({ captures: captures.map((c) => c.dataUrl), fixed, logo }),
+    [bodyFor, captures, fixed, logo],
+  );
+
+  // 미리보기 DOM은 여기서 직접 쓴다. 문구를 저장한 직후의 한 번은 건너뛴다 — 그 사이 운영자가 이미
+  // 다른 블록을 고치고 있을 수 있고, 다시 쓰면 커서가 날아간다.
+  useEffect(() => {
+    if (skipPreviewWrite.current) {
+      skipPreviewWrite.current = false;
+      return;
+    }
+    if (previewRef.current) previewRef.current.innerHTML = previewHtml;
+    dirtyPhrases.current.clear();
+  }, [previewHtml]);
+
+  /** 고친 블록 하나를 양식으로 저장한다. 기본 문구와 같아졌으면 덮어쓰기를 지운다. */
+  const commitPhrase = useCallback(
+    (block: HTMLElement) => {
+      const id = block.dataset.k;
+      if (!id || !isPhraseId(id) || !dirtyPhrases.current.delete(id)) return;
+      const html = serializePhrase(block);
+      if (!isSafePhraseHtml(html)) {
+        toast.error("이 문구는 저장하지 못했습니다. 다시 고쳐 주세요.");
+        return;
+      }
+      // 결과가 지금 양식과 같으면 할 일이 없다. (미리보기가 다시 그려지지 않는데 건너뛰기 표시만
+      // 세워 두면 다음 진짜 변경이 화면에 안 나타난다.)
+      if (html === (phrases[id] ?? PHRASE_DEFAULTS[id])) return;
+      const next = { ...phrases };
+      if (html === PHRASE_DEFAULTS[id]) delete next[id];
+      else next[id] = html;
+      skipPreviewWrite.current = true;
+      setPhrases(next);
+      if (!savePhrases(next)) toast.error("문구를 브라우저에 저장하지 못했습니다. 이번 화면에만 적용됩니다.");
+    },
+    [phrases],
+  );
+
+  const resetPhrases = () => {
+    if (!window.confirm("고친 문구를 모두 지우고 기본 양식으로 되돌릴까요?")) return;
+    setPhrases({});
+    savePhrases({});
+    toast.success("기본 양식으로 되돌렸습니다.");
+  };
+  const phraseCount = Object.keys(phrases).length;
 
   const pickResort = useCallback((key: MailResortKey) => {
     setResort(key);
+    setCaptures([]);
     store.set("lastResort", key);
   }, []);
 
@@ -239,8 +327,9 @@ export function MailComposer() {
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.message ?? body?.error ?? `HTTP ${res.status}`);
       const data = body as FetchReservationsResponse;
-      setFetched({ resort, list: data.reservations, at: data.fetchedAt });
+      setFetched({ resort, list: newFirst(data.reservations), at: data.fetchedAt });
       setPickedKey(null);
+      setCaptures([]);
     } catch (e) {
       setFetchError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -262,13 +351,24 @@ export function MailComposer() {
   const sendNotice = useCallback(
     async (r: FetchedReservation) => {
       const forResort = resort;
+      // 캡처는 고른 예약의 것이다 — 다른 행의 메일에 싣지 않는다.
+      const mine = r.key === pickedKey ? captures.map((c) => c.dataUrl) : [];
+      if (
+        captures.length > 0 &&
+        mine.length === 0 &&
+        !window.confirm(
+          `올린 캡처는 이 예약(${r.name ?? "이름 없음"})에 실리지 않습니다 — 캡처는 목록에서 고른 예약의 것입니다.\n캡처 없이 보낼까요?`,
+        )
+      ) {
+        return;
+      }
       setSendingKey(r.key);
       try {
         const res = await fetch("/api/mail/notify/send", {
           method: "POST",
           cache: "no-store",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ resort: forResort, reservation: r }),
+          body: JSON.stringify({ resort: forResort, reservation: r, captures: mine, phrases }),
         });
         const body = await res.json().catch(() => null);
         if (!res.ok) throw new Error(body?.message ?? body?.error ?? `HTTP ${res.status}`);
@@ -281,14 +381,18 @@ export function MailComposer() {
               }
             : prev,
         );
-        toast.success(`${r.name ?? "예약"} 님 예약확정 메일을 내 메일로 보냈습니다.`);
+        toast.success(
+          `${r.name ?? "예약"} 님 예약확정 메일을 내 메일로 보냈습니다.${
+            mine.length ? ` (캡처 ${mine.length}장 포함)` : ""
+          }`,
+        );
       } catch (e) {
         toast.error(`보내지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         setSendingKey(null);
       }
     },
-    [resort],
+    [resort, pickedKey, captures, phrases],
   );
 
   /** 목록에서 고른 예약으로 칸을 **통째로** 채운다 — 고른 한 건이 출처라 이전 값을 남기지 않는다. */
@@ -307,6 +411,9 @@ export function MailComposer() {
       const wanted = FIELD_IDS.filter((id) => id !== "prepay" || cfg.prepay);
       setFields(next);
       setMarks(Object.fromEntries(wanted.map((id) => [id, next[id] ? "auto" : "miss"])) as Marks);
+      // 다른 예약으로 바꿔 고르면 앞 예약의 캡처를 버린다. 아직 아무것도 안 골랐을 때 올린 캡처는
+      // 처음 고르는 이 예약의 것으로 본다.
+      if (pickedKey !== null && pickedKey !== r.key) setCaptures([]);
       setPickedKey(r.key);
       const missing = wanted.filter((id) => !next[id]).map((id) => FIELD_LABEL[id]);
       setStatus(
@@ -322,8 +429,50 @@ export function MailComposer() {
           : { text: "예약정보를 모두 채웠습니다.", tone: "ok" },
       );
     },
-    [cfg.prepay],
+    [cfg.prepay, pickedKey],
   );
+
+  const addImages = useCallback(
+    async (files: File[]) => {
+      const images = files.filter((f) => f.type.startsWith("image/"));
+      if (!images.length) return;
+      const urls = await Promise.all(images.map(readAsDataUrl));
+      const have = captures.reduce((n, c) => n + c.dataUrl.length, 0);
+      const adding = urls.reduce((n, u) => n + u.length, 0);
+      if (captures.length + urls.length > MAX_CAPTURES) {
+        toast.error(`캡처는 ${MAX_CAPTURES}장까지 넣을 수 있습니다.`);
+        return;
+      }
+      if (have + adding > MAX_CAPTURE_CHARS) {
+        toast.error("캡처가 너무 큽니다(합계 약 2MB까지). 필요한 부분만 잘라서 넣어 주세요.");
+        return;
+      }
+      setCaptures((prev) => [
+        ...prev,
+        ...urls.map((dataUrl, i) => ({
+          dataUrl,
+          name: `capture${prev.length + i + 1}.${extOf(dataUrl)}`,
+        })),
+      ]);
+    },
+    [captures],
+  );
+
+  // 화면 어디서든 Ctrl+V로 캡처를 넣는다. 클립보드에 이미지가 있을 때만 가로채고, 글자 붙여넣기는 건드리지 않는다.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const files = [...(e.clipboardData?.items ?? [])]
+        .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => f !== null);
+      // 미리보기 문구에 글자를 붙여넣는 중이면(이미 처리됨) 캡처로 가로채지 않는다.
+      if (!files.length || e.defaultPrevented) return;
+      e.preventDefault();
+      void addImages(files);
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, [addImages]);
 
   const setField = (id: FieldId, value: string) => {
     setFields((prev) => ({ ...prev, [id]: value }));
@@ -374,6 +523,7 @@ export function MailComposer() {
   const downloadEml = () => {
     if (!confirmMissing()) return;
     const images: EmlImage[] = [
+      ...captures,
       ...(fixed ? [{ dataUrl: fixed, name: `guide.${extOf(fixed)}` }] : []),
       ...(logo ? [{ dataUrl: logo, name: `logo.${extOf(logo)}` }] : []),
     ];
@@ -381,11 +531,14 @@ export function MailComposer() {
       subject,
       to,
       images,
-      buildHtml: (cids) =>
-        bodyFor({
-          fixed: fixed ? cids[0] : null,
-          logo: logo ? cids[fixed ? 1 : 0] : null,
-        }),
+      buildHtml: (cids) => {
+        const rest = cids.slice(captures.length);
+        return bodyFor({
+          captures: cids.slice(0, captures.length),
+          fixed: fixed ? rest[0] : null,
+          logo: logo ? rest[fixed ? 1 : 0] : null,
+        });
+      },
     });
     const url = URL.createObjectURL(new Blob([eml], { type: "message/rfc822" }));
     const a = document.createElement("a");
@@ -399,7 +552,7 @@ export function MailComposer() {
   const copyBody = () => {
     if (!confirmMissing()) return;
     // copy 이벤트에서 HTML을 직접 넣어야 브라우저가 인라인 스타일을 지우지 않는다.
-    const html = `<html><head><meta charset="utf-8"></head><body>${previewHtml}</body></html>`;
+    const html = `<html><head><meta charset="utf-8"></head><body>${mailHtml}</body></html>`;
     const onCopy = (e: ClipboardEvent) => {
       e.clipboardData?.setData("text/html", html);
       e.clipboardData?.setData("text/plain", previewRef.current?.innerText ?? "");
@@ -424,6 +577,7 @@ export function MailComposer() {
   const reset = () => {
     setFields(EMPTY_FIELDS);
     setMarks({});
+    setCaptures([]);
     setStatus(null);
     setTo("");
     setCancelManual("");
@@ -617,6 +771,71 @@ export function MailComposer() {
               <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
                 {cfg.label}는 아직 불러오기를 지원하지 않습니다. 아래 칸에 직접 입력해 주세요.
               </p>
+            )}
+
+            <p className="pt-1 text-xs font-medium text-muted-foreground">예약 캡처 첨부 (선택)</p>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => fileRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileRef.current?.click();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                void addImages([...e.dataTransfer.files]);
+              }}
+              className={cn(
+                "cursor-pointer rounded-lg border-2 border-dashed border-border px-4 py-3 text-center text-xs text-muted-foreground transition-colors hover:bg-muted",
+                dragOver && "border-primary bg-primary/5",
+              )}
+            >
+              <p className="text-sm">
+                <ImagePlus className="mr-1 inline size-4 align-text-bottom" />
+                예약 화면 <b className="text-foreground">캡처 이미지</b> 올리기
+              </p>
+              <p className="mt-1">
+                클릭해서 선택 · 끌어다 놓기 · Ctrl+V — 메일의 예약 정보 표 아래에 들어갑니다
+              </p>
+            </div>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(e) => {
+                void addImages([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+            {captures.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap gap-2">
+                  {captures.map((c, i) => (
+                    <Thumb
+                      key={`${c.name}-${i}`}
+                      src={c.dataUrl}
+                      order={i + 1}
+                      onRemove={() => setCaptures((prev) => prev.filter((_, j) => j !== i))}
+                    />
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {pickedKey
+                    ? "고른 예약의 [메일 보내기]에도 함께 실립니다. 다른 예약을 고르면 비워집니다."
+                    : "예약을 고르면 그 예약의 캡처로 봅니다."}
+                </p>
+              </div>
             )}
 
             {status && (
@@ -833,11 +1052,50 @@ export function MailComposer() {
               </Button>
             </div>
           </div>
-          {/* 메일 본문은 받는 쪽(Outlook) 기준의 인라인 스타일 HTML이다. 사람이 친 값은 `esc`를 거친다. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-6 py-2 text-xs text-muted-foreground">
+            <p>
+              <Pencil className="mr-1 inline size-3.5 align-text-bottom" />
+              문구를 클릭하면 바로 고칠 수 있습니다. 고친 문구는 이 브라우저에 양식으로 저장됩니다
+              (점선 밑줄은 자동으로 채워지는 값).
+            </p>
+            {phraseCount > 0 && (
+              <Button variant="ghost" size="sm" onClick={resetPhrases}>
+                <RotateCcw />
+                문구 원래대로 (<span className="font-mono tabular-nums">{phraseCount}</span>곳)
+              </Button>
+            )}
+          </div>
+          {/* 메일 본문은 받는 쪽(Outlook) 기준의 인라인 스타일 HTML이다. 사람이 친 값은 `esc`를 거친다.
+              안쪽 DOM은 위 effect가 쓴다(React가 다시 그리면 고치던 커서가 날아간다). */}
           <div
             ref={previewRef}
-            className="overflow-x-auto bg-white px-6 py-5 [&_a]:text-[#0563C1] [&_a]:underline [&_img]:h-auto [&_img]:max-w-full"
-            dangerouslySetInnerHTML={{ __html: previewHtml }}
+            className={cn(
+              "overflow-x-auto bg-white px-6 py-5 [&_a]:text-[#0563C1] [&_a]:underline [&_img]:h-auto [&_img]:max-w-full",
+              "[&_[data-k]]:cursor-text [&_[data-k]]:rounded-sm [&_[data-k]]:outline-offset-2 [&_[data-k]:hover]:outline [&_[data-k]:hover]:outline-1 [&_[data-k]:hover]:outline-primary/40 [&_[data-k]:focus]:outline [&_[data-k]:focus]:outline-2 [&_[data-k]:focus]:outline-primary",
+              "[&_[data-t]]:cursor-default [&_[data-t]]:underline [&_[data-t]]:decoration-dotted [&_[data-t]]:decoration-muted-foreground [&_[data-t]]:underline-offset-2",
+            )}
+            onInput={(e) => {
+              const block = (e.target as HTMLElement).closest<HTMLElement>("[data-k]");
+              if (block?.dataset.k) dirtyPhrases.current.add(block.dataset.k);
+            }}
+            onBlur={(e) => {
+              const block = (e.target as HTMLElement).closest<HTMLElement>("[data-k]");
+              if (block) commitPhrase(block);
+            }}
+            onKeyDown={(e) => {
+              // Enter는 문단을 쪼개지 않고 줄만 바꾼다. 한글 조합 중의 Enter는 건드리지 않는다.
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              document.execCommand("insertLineBreak");
+            }}
+            onPaste={(e) => {
+              // 서식 없이 글자만 — 워드·웹의 서식이 양식에 섞이면 안 된다.
+              const text = e.clipboardData.getData("text/plain");
+              if (!text) return;
+              e.preventDefault();
+              document.execCommand("insertText", false, text);
+            }}
+            onDrop={(e) => e.preventDefault()}
           />
         </Card>
         <p className="px-1 text-xs leading-relaxed text-muted-foreground">
@@ -867,12 +1125,35 @@ function Field({
   );
 }
 
-function Thumb({ src }: { src: string }) {
+function Thumb({
+  src,
+  order,
+  onRemove,
+}: {
+  src: string;
+  order?: number;
+  onRemove?: () => void;
+}) {
   return (
     <div className="relative inline-block overflow-hidden rounded-md border bg-muted">
       {/* data URL이라 next/image가 할 일이 없다. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={src} alt="" className="block h-20" />
+      {order !== undefined && (
+        <span className="absolute top-0.5 left-0.5 rounded bg-black/60 px-1 font-mono text-[11px] text-white">
+          {order}
+        </span>
+      )}
+      {onRemove && (
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label="캡처 삭제"
+          className="absolute top-0.5 right-0.5 rounded bg-black/60 p-0.5 text-white"
+        >
+          <X className="size-3" />
+        </button>
+      )}
     </div>
   );
 }

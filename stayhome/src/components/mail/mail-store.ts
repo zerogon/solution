@@ -1,9 +1,10 @@
 import type { MailSignature } from "@/lib/mail/body";
+import { coercePhrases, type Phrases } from "@/lib/mail/phrases";
 import { MAIL_RESORT_KEYS, type MailResortKey } from "@/lib/mail/resorts";
 
 /**
  * `/mail`의 브라우저 저장소(`localStorage`, 키 접두사 `stayhome.mail.`).
- * 서명·로고·고정 안내 이미지가 여기 산다. 메일 화면(`MailComposer`)과 자동 알림 카드
+ * 서명·로고·고정 안내 이미지·미리보기에서 고친 문구가 여기 산다. 메일 화면(`MailComposer`)과 자동 알림 카드
  * (`MailNotifyCard` — 이 값의 사본을 서버에 올린다)가 같이 읽는다.
  */
 
@@ -61,4 +62,21 @@ export function loadFixedImages(): Partial<Record<MailResortKey, string>> {
     if (v) out[key] = v;
   }
   return out;
+}
+
+/** 미리보기에서 고친 문구(블록 id → HTML). 읽을 때마다 허용 형태인지 다시 거른다 — 그대로 화면에 그려진다. */
+export function loadPhrases(): Phrases {
+  try {
+    return coercePhrases(JSON.parse(store.get("phrases") ?? "{}"));
+  } catch {
+    return {};
+  }
+}
+
+export function savePhrases(phrases: Phrases): boolean {
+  if (Object.keys(phrases).length === 0) {
+    store.del("phrases");
+    return true;
+  }
+  return store.set("phrases", JSON.stringify(phrases));
 }
