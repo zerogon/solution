@@ -304,11 +304,6 @@ export function MailComposer() {
   /** 롯데처럼 사이트의 이름 검색으로 불러오는 곳 — 이름 칸이 필수이고, 결과를 화면에서 다시 거르지 않는다. */
   const needName = needsNameToFetch(resort);
   const fetchedList = fetched?.resort === resort ? fetched.list : null;
-  /** 법인 명의(사용자 미지정) 예약 수 — 체크박스 옆에 "N건 숨김"으로 보인다. */
-  const corporateCount = useMemo(
-    () => (fetchedList ? fetchedList.filter((r) => !r.name).length : 0),
-    [fetchedList],
-  );
   const visibleList = useMemo(() => {
     if (!fetchedList) return null;
     const people = peopleOnly ? fetchedList.filter((r) => r.name) : fetchedList;
@@ -337,7 +332,7 @@ export function MailComposer() {
     }
   }, [resort, needName, nameQuery]);
 
-  /** 아직 알림 메일을 보내지 않은 예약 수 — 목록 머리의 "보낼 대상 N건". */
+  /** 아직 알림 메일을 보내지 않은 예약 수 — 목록 머리의 NEW 뱃지 숫자. */
   const newCount = useMemo(
     () => (fetchedList ? fetchedList.filter((r) => r.notice === "new").length : 0),
     [fetchedList],
@@ -661,37 +656,26 @@ export function MailComposer() {
                 )}
                 {fetchedList && visibleList && (
                   <div className="space-y-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                      <Checkbox
-                        checked={peopleOnly}
-                        onCheckedChange={(checked) => setPeopleOnly(checked)}
-                      />
-                      사람 이름만 보기
-                      {peopleOnly && corporateCount > 0 && (
-                        <span className="text-xs font-normal text-muted-foreground">
-                          (법인 명의{" "}
-                          <span className="font-mono tabular-nums">{corporateCount}</span>건 숨김)
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                        <Checkbox
+                          checked={peopleOnly}
+                          onCheckedChange={(checked) => setPeopleOnly(checked)}
+                        />
+                        사람 이름만
+                      </label>
+                      <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        {newCount > 0 && (
+                          <Badge className="h-4 px-1.5 text-[10px] font-semibold">
+                            NEW <span className="font-mono tabular-nums">{newCount}</span>
+                          </Badge>
+                        )}
+                        <span className="font-mono tabular-nums">
+                          {visibleList.length !== fetchedList.length && `${visibleList.length}/`}
+                          {fetchedList.length}건
                         </span>
-                      )}
-                    </label>
-                    <p className="text-xs text-muted-foreground">
-                      {needName && fetched ? "검색된 예약" : "앞으로의 예약"}{" "}
-                      <span className="font-mono tabular-nums">{fetchedList.length}</span>건
-                      {visibleList.length !== fetchedList.length && (
-                        <>
-                          {" "}
-                          중 <span className="font-mono tabular-nums">{visibleList.length}</span>건
-                        </>
-                      )}{" "}
-                      · 예약을 누르면 아래 칸이 채워집니다
-                    </p>
-                    {newCount > 0 && (
-                      <p className="flex items-center gap-1.5 text-xs font-medium text-primary">
-                        <Badge className="h-4 px-1.5 text-[10px] font-semibold">NEW</Badge>
-                        보낼 대상 <span className="font-mono tabular-nums">{newCount}</span>건 — 메일 보내기를
-                        누르면 내 메일로 갑니다
-                      </p>
-                    )}
+                      </span>
+                    </div>
                     <ul className="max-h-80 space-y-1 overflow-y-auto pr-1">
                       {visibleList.length === 0 && (
                         <li className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
@@ -699,7 +683,7 @@ export function MailComposer() {
                             ? "앞으로의 예약이 없습니다."
                             : nameQuery && !needName
                               ? "그 이름의 예약이 없습니다."
-                              : "이름이 지정된 예약이 없습니다. 체크를 풀면 법인 명의 예약도 보입니다."}
+                              : "사람 이름 예약 없음 — 체크를 풀어 보세요."}
                         </li>
                       )}
                       {visibleList.map((r) => (
@@ -714,12 +698,13 @@ export function MailComposer() {
                           <button
                             type="button"
                             onClick={() => applyReservation(r)}
-                            className="min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
+                            title={r.status || undefined}
+                            className="min-w-0 flex-1 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-muted"
                           >
                             <span className="flex items-baseline justify-between gap-2">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span className={cn("truncate font-medium", !r.name && "text-muted-foreground")}>
-                                  {r.name ?? "법인 명의 (사용자 미지정)"}
+                                  {r.name ?? "법인 명의"}
                                 </span>
                                 {r.notice === "new" && (
                                   <Badge className="h-4 px-1.5 text-[10px] font-semibold">NEW</Badge>
@@ -742,13 +727,15 @@ export function MailComposer() {
                               </span>
                             </span>
                             <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                              {[r.region, r.roomType, r.status].filter(Boolean).join(" · ")}
+                              {[r.region, r.roomType].filter(Boolean).join(" · ")}
                             </span>
                           </button>
                           {r.notice === "new" && (
                             <div className="flex shrink-0 items-center pr-2">
                               <Button
-                                size="sm"
+                                size="icon-sm"
+                                aria-label="메일 보내기"
+                                title="메일 보내기"
                                 disabled={sendingKey !== null}
                                 onClick={() => void sendNotice(r)}
                               >
@@ -757,7 +744,6 @@ export function MailComposer() {
                                 ) : (
                                   <Send />
                                 )}
-                                메일 보내기
                               </Button>
                             </div>
                           )}
