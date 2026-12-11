@@ -68,6 +68,26 @@ export async function performLogin(ctx: CrawlerContext): Promise<void> {
     timeout: OAKVALLEY.timeouts.navigation,
   });
 
+  // A cached storageState outlives the Tomcat session it was saved with (6h TTL
+  // vs. minutes), so we can arrive here still carrying the SPA's `oak-token`.
+  // The router then sends `/account/login` to `/` and the form never renders —
+  // the 20s `waitFor` timeout seen from /mail (2026-12-11). The token is not
+  // cleared by the SPA even when the API answers 401, so drop it ourselves.
+  // Safe: this function only runs after the session was judged invalid.
+  const stale = await page.evaluate((key) => {
+    const had = localStorage.getItem(key) !== null;
+    localStorage.removeItem(key);
+    return had;
+  }, OAKVALLEY.login.tokenStorageKey);
+  if (stale) {
+    log("[oakvalley] stale SPA token dropped before login");
+    await ctx.context.clearCookies();
+    await page.goto(OAKVALLEY.loginUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: OAKVALLEY.timeouts.navigation,
+    });
+  }
+
   const idInput = page.locator(OAKVALLEY.login.idInputSelector);
   await idInput.waitFor({ state: "visible", timeout: OAKVALLEY.timeouts.navigation });
   await idInput.fill(credentials.id);

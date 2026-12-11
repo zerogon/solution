@@ -90,6 +90,9 @@ export const OAKVALLEY = {
     idInputSelector: "form.login-form-wrapper input[placeholder='아이디']",
     pwInputSelector: "form.login-form-wrapper input[type='password']",
     submitSelector: "form.login-form-wrapper button[type='submit']",
+    /** localStorage key the SPA keeps its `access_token` under. While it is
+     *  present — even expired — the router bounces `/account/login` to `/`. */
+    tokenStorageKey: "oak-token",
   },
 
   /** The dispatcher field on `p_entrance.jsp` that selects 회원 콘도 예약. */

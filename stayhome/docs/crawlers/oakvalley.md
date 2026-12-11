@@ -31,6 +31,14 @@ POST {rsvBase}/condo.calendar.pns?getCalendar   잔여 객실 (월 달력)
     반환한다. `run.ts:181`이 `login()` resolve 즉시 `saveStorageState`를 부르므로, 한 박자
     이른 반환은 `oak-token`은 있고 `JSESSIONID`는 없는 상태를 저장하게 되고, 그건 이후
     모든 패스에서 검증 실패로 나타난다.
+  · **낡은 `oak-token`이 남아 있으면 로그인 폼이 뜨지 않는다**(2026-12-11). 저장 세션의
+    TTL(6시간)이 Tomcat 세션보다 길어서, `sessionCheck`가 `N`인데 localStorage에는 토큰이
+    남은 컨텍스트로 `performLogin`에 들어올 수 있다. 그때 SPA 라우터가 `/account/login`을
+    `/`로 돌려보내고(토큰이 가짜여서 API가 401을 내도 똑같고, 토큰도 지우지 않는다) 증상은
+    `waitFor … input[placeholder='아이디']` 20초 타임아웃이다. 하루 1회 수집은 저장 세션이
+    늘 만료돼 있어 드러나지 않고, `/mail` 예약 불러오기처럼 6시간 안에 다시 올 때만 난다.
+    그래서 `performLogin`이 폼을 기다리기 전에 토큰(`login.tokenStorageKey`)과 쿠키를 버리고
+    로그인 페이지를 다시 연다. 사이트가 바뀐 것처럼 보이면 `login` 스텝(익명)부터 돌려 볼 것.
   · 실패 메시지는 **"토큰을 못 받았다"와 "토큰은 받았는데 session_yn이 N"을 구분**한다.
     후자가 사이트 쪽 핸드오프 문제이고, 구분하지 않으면 비밀번호 오류로 오진한다.
 - **`ptSignature` 때문에 요청을 URL로 조립할 수 없다.** JSP의 모든 `<form>`에 서버 생성
